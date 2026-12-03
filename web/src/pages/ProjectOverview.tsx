@@ -12,7 +12,9 @@ import { STATUSES, STATUS_KIND, STATUS_LABEL, featuresApi, featuresBase, type Fe
 import { sbPaths, type WalkthroughBrief } from '../storyboardsApi';
 import { DEFAULT_UPLOAD_BUCKET, storageBase, storageLink, storageSummaryPath, uploadFile, type StorageSummary } from '../storageApi';
 import '../styles/storage.css';
-import { HomeStats, PinnedCard, RecentActivity, SetupStatus } from './ProjectHome';
+import { HomeStats, PinnedCard, RecentActivity, SetupStatus, useSetupSteps } from './ProjectHome';
+import { anyMessagingOn, navItemOn, useModules } from '../modules';
+import { visibleChannelProviders } from '../nav';
 import { PriorityBadge, Progress } from './FeaturesPage';
 
 /**
@@ -28,7 +30,9 @@ export default function ProjectOverview() {
   const usersGate = useGate(slug)('walkthroughs.run');
   // Older links and bookmarks open the user dialogs on the overview (?new=user / ?new=generate).
   useNewAction(usersGate.disabled ? {} : { user: () => setEditing('new'), generate: () => setGenerating(true) });
-  const setupDone = stats.users > 0 && stats.providers > 0 && stats.logs > 0 && stats.messages > 0;
+  const { isOn } = useModules();
+  // Steps of hidden modules do not count (useSetupSteps leaves them out).
+  const setupDone = useSetupSteps().every((s) => s.done);
 
   return (
     <>
@@ -38,7 +42,13 @@ export default function ProjectOverview() {
           <p className="row small">
             <code>{project.slug}</code>
             <span>
-              <Link to={`/p/${slug}/users`}>{stats.users} users</Link> · <Link to={`/p/${slug}/providers`}>{stats.providers} providers</Link> · {stats.messages} messages · <Link to={`/p/${slug}/traffic`}>{stats.logs} requests</Link>
+              <Link to={`/p/${slug}/users`}>{stats.users} users</Link> ·{' '}
+              {navItemOn('providers', isOn) && (
+                <>
+                  <Link to={`/p/${slug}/providers`}>{visibleChannelProviders(overview)} providers</Link> ·{' '}
+                </>
+              )}
+              {stats.messages} messages · <Link to={`/p/${slug}/traffic`}>{stats.logs} requests</Link>
             </span>
             {project.description && <span>· {project.description}</span>}
             <Link to={`/p/${slug}/settings?tab=checks`} title="Content checks: see Settings">
@@ -78,11 +88,11 @@ export default function ProjectOverview() {
       <div className="ov-grid">
         <div className="ov-main">
           <PlanCard />
-          {users.length > 0 && <CodesStrip />}
-          <RecentRuns />
+          {users.length > 0 && anyMessagingOn(isOn) && <CodesStrip />}
+          {isOn('storyboards') && <RecentRuns />}
         </div>
         <aside className="ov-side" aria-label="Activity and setup">
-          <FilesCard />
+          {isOn('storage') && <FilesCard />}
           <RecentActivity />
           {!setupDone && <SetupStatus />}
         </aside>

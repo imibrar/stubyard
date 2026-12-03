@@ -18,6 +18,7 @@ import { UserPushBlock } from '../components/PushInbox';
 import { NafathCard, UserNafathBlock, nationalIdLabel } from '../components/NafathCard';
 import { useNafathInstances } from '../components/NafathProviders';
 import { Tabs } from '../components/layout';
+import { anyMessagingOn, useModules } from '../modules';
 
 const CHANNELS: Channel[] = ['email', 'sms', 'whatsapp'];
 
@@ -62,9 +63,16 @@ export default function UserWorkspace({ unassigned }: { unassigned?: boolean }) 
     );
   // Messages / Scenario rules / Push / Nafath: one at a time (?view=rules|push|nafath).
   const viewParam = params.get('view');
-  const view = (unassigned ? 'messages' : viewParam === 'rules' || viewParam === 'push' || viewParam === 'nafath' ? viewParam : 'messages') as 'messages' | 'rules' | 'push' | 'nafath';
+  const requestedView = (unassigned ? 'messages' : viewParam === 'rules' || viewParam === 'push' || viewParam === 'nafath' ? viewParam : 'messages') as 'messages' | 'rules' | 'push' | 'nafath';
   const nafath = useNafathInstances(slug);
-  const hasNafath = !!nafath.overview?.instances.length;
+  const { isOn } = useModules();
+  // Parts of hidden modules go: channels (email / SMS / WhatsApp), the Push and Nafath tabs, the 2FA and Nafath cards.
+  const messagingOn = anyMessagingOn(isOn);
+  const channels = CHANNELS.filter((c) => isOn(c));
+  const hasNafath = isOn('nafath') && !!nafath.overview?.instances.length;
+  const tabIds = [...(messagingOn ? ['messages'] : []), 'rules', ...(isOn('push') ? ['push'] : []), ...(isOn('nafath') && (hasNafath || requestedView === 'nafath') ? ['nafath'] : [])];
+  // A tab hidden by the modules falls back to the first shown tab (derived, no redirect).
+  const view = (unassigned || tabIds.includes(requestedView) ? requestedView : tabIds[0]) as typeof requestedView;
   const setView = (v: string) =>
     setParams(
       (prev) => {
@@ -97,7 +105,7 @@ export default function UserWorkspace({ unassigned }: { unassigned?: boolean }) 
     if (e.type === 'message.created' || e.type === 'project.reset' || e.type === 'message.updated') reload();
   });
 
-  const all = msgs.data ?? [];
+  const all = useMemo(() => (msgs.data ?? []).filter((m) => isOn(m.channel)), [msgs.data, isOn]);
   const providerName = (id: string | null) => providers.find((p) => p.id === id)?.slug;
   const list = all.filter((m) => (!channel || m.channel === channel) && (!provider || providerName(m.providerInstanceId) === provider));
   const counts = useMemo(() => {
@@ -185,7 +193,10 @@ export default function UserWorkspace({ unassigned }: { unassigned?: boolean }) 
         </div>
       )}
 
+      {(messagingOn || (user && (isOn('twofa') || isOn('nafath')))) && (
       <div className="quick">
+        {messagingOn && (
+        <>
         <div className={`card quick-card code`} key={latestCode?.id ?? 'none'}>
           <span className="label">
             Latest code {latestCode && <span style={{ textTransform: 'none', letterSpacing: 0 }}>· {CHANNEL_LABEL[latestCode.channel]} · {timeAgo(latestCode.createdAt)}</span>}
@@ -226,9 +237,12 @@ export default function UserWorkspace({ unassigned }: { unassigned?: boolean }) 
             <span className="faint small">Verification and reset links from messages appear here.</span>
           )}
         </div>
-        {user && <UserAuthenticators userId={user.id} />}
-        {user && <NafathCard slug={slug} user={user} hasInstances={hasNafath} />}
+        </>
+        )}
+        {user && isOn('twofa') && <UserAuthenticators userId={user.id} />}
+        {user && isOn('nafath') && <NafathCard slug={slug} user={user} hasInstances={hasNafath} />}
       </div>
+      )}
 
       {user && (
         <Tabs
@@ -241,8 +255,8 @@ export default function UserWorkspace({ unassigned }: { unassigned?: boolean }) 
             { id: 'messages', label: 'Messages', count: all.length || null },
             { id: 'rules', label: 'Scenario rules', count: user.activeRules || null },
             { id: 'push', label: 'Push' },
-            ...(hasNafath || view === 'nafath' ? [{ id: 'nafath', label: 'Nafath' }] : []),
-          ]}
+            { id: 'nafath', label: 'Nafath' },
+          ].filter((t) => tabIds.includes(t.id))}
         />
       )}
       {user && view === 'rules' && <RulesPanel slug={slug} scope="user" ownerRef={user.id} providers={providers} title={`Scenario for ${user.name}`} />}
@@ -260,7 +274,7 @@ export default function UserWorkspace({ unassigned }: { unassigned?: boolean }) 
               onChange={(id) => setChannel(id as typeof channel)}
               items={[
                 { id: '', label: 'All', count: all.length, zero: true },
-                ...CHANNELS.map((c) => ({ id: c, label: CHANNEL_LABEL[c], text: CHANNEL_LABEL[c], icon: <ChannelIcon channel={c} size={12} />, count: counts[c], zero: true })),
+                ...channels.map((c) => ({ id: c, label: CHANNEL_LABEL[c], text: CHANNEL_LABEL[c], icon: <ChannelIcon channel={c} size={12} />, count: counts[c], zero: true })),
               ]}
             />
           </div>
@@ -388,8 +402,9 @@ export function StatusBadge({ status }: { status: string }) {
 function ReplyBar({ user, messages, selected, onSent }: { user: TestUser; messages: Message[]; selected: Message | null; onSent: () => void }) {
   const { slug, overview } = useProject();
   const gate = useGate(slug)('walkthroughs.run');
+  const { isOn } = useModules();
   const channels = (['sms', 'whatsapp', 'email'] as Channel[]).filter(
-    (c) => overview.providers.some((p) => p.channel === c && (c === 'email' || p.preset !== 'smtp')) && (c === 'email' ? !!user.email : !!(user.phone || user.whatsapp)),
+    (c) => isOn(c) && overview.providers.some((p) => p.channel === c && (c === 'email' || p.preset !== 'smtp')) && (c === 'email' ? !!user.email : !!(user.phone || user.whatsapp)),
   );
   const [channel, setChannel] = useState<Channel>(channels[0] ?? 'sms');
   const [text, setText] = useState('');

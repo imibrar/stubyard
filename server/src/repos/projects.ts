@@ -1,6 +1,7 @@
 import type { DB } from '../db/index.js';
 import type { TimeOffsets } from '../clock/clock.js';
 import { HttpError, SLUG_RE, newId, nowIso, parseJson, slugify, trimEnd } from '../util.js';
+import { normalizeModules, type ProjectModules } from '../projects/modules.js';
 
 export interface ProjectSettings {
   /** Regex (string) used to extract an OTP; first capture group (or whole match) is the code. */
@@ -31,6 +32,19 @@ export interface ProjectSettings {
   recordingMaxMb?: number;
   /** Walkthrough recordings are deleted this many days after they ended (default 14; 0 keeps them). */
   recordingRetentionDays?: number;
+  /**
+   * Feature areas this project uses (projects/modules.ts). Absent = everything on. null is accepted on create and
+   * PATCH to remove the key; it is never stored.
+   */
+  modules?: ProjectModules | null;
+}
+
+/** Validate settings.modules in place: null removes the key, anything else is normalised (400 on unknown ids). */
+function applyModules(settings: ProjectSettings): void {
+  if (!('modules' in settings)) return;
+  const m = normalizeModules(settings.modules);
+  if (m) settings.modules = m;
+  else delete settings.modules;
 }
 
 export interface Project {
@@ -116,11 +130,14 @@ export class ProjectRepo {
       throw new HttpError(400, 'Slug must be lowercase letters, digits and dashes (max 48 chars)');
     }
     if (this.getBySlug(slug)) throw new HttpError(409, `A project with slug "${slug}" already exists`);
+    if (input.settings != null && (typeof input.settings !== 'object' || Array.isArray(input.settings))) throw new HttpError(400, 'settings must be an object');
+    const settings = { ...(input.settings ?? {}) };
+    applyModules(settings);
     const now = nowIso();
     const id = newId();
     this.db
       .prepare('INSERT INTO projects (id, slug, name, description, settings, created_at, updated_at) VALUES (?,?,?,?,?,?,?)')
-      .run(id, slug, name, input.description ?? '', JSON.stringify(input.settings ?? {}), now, now);
+      .run(id, slug, name, input.description ?? '', JSON.stringify(settings), now, now);
     return this.get(id)!;
   }
 
@@ -129,6 +146,7 @@ export class ProjectRepo {
     const name = patch.name !== undefined ? patch.name.trim() : p.name;
     if (!name) throw new HttpError(400, 'Project name cannot be empty');
     const settings = patch.settings !== undefined ? { ...p.settings, ...patch.settings } : p.settings;
+    if (Object.prototype.hasOwnProperty.call(patch.settings ?? {}, 'modules')) applyModules(settings); // only a PATCH that sends modules re-checks it
     if (settings.otpRegex) {
       try {
         new RegExp(settings.otpRegex);

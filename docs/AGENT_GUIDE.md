@@ -256,6 +256,7 @@ curl -s -X PATCH http://localhost:4000/api/projects/hyper -H 'content-type: appl
 
 - Slug: lowercase letters, digits and dashes. It is derived from the name if omitted, and cannot be changed later.
 - Creating a project whose slug already exists returns **409**.
+- `settings.modules` picks which feature areas the dashboard shows for the project (default: everything). See §AK.
 
 ---
 
@@ -735,7 +736,7 @@ Tools: `list_projects`, `list_test_users`, `get_latest_code`, `wait_for_message`
 | Webhooks (§G) | `list_webhooks` (endpoints with recent hits, templates, sequences), `send_webhook` (template name/id, `as_user`, `data`), `run_webhook_sequence` |
 | API mocks (§J) | `list_api_mocks`, `set_mock_scenario` (`mock`, `scenario`) |
 | Providers | `list_providers` (instances with config and base URLs from this machine / from containers / SMTP username), `set_provider_config` (merges `config`, e.g. `statusCallbackUrl`, `inboundUrl`, `eventWebhookUrl`; `enabled`, `is_default`, `name`), `list_wa_templates`, `create_wa_template`, `set_wa_template_status` (WhatsApp templates; status change sends the vendor's webhook) |
-| Project setup | `create_project` (`name`, `slug`, `roles: [{role,count}]`, `admins`, `customers` → project + users), `generate_users`, `export_project` (`include_secrets`) |
+| Project setup | `create_project` (`name`, `slug`, `roles: [{role,count}]`, `admins`, `customers`, `modules` (§AK) → project + users), `generate_users`, `export_project` (`include_secrets`) |
 | Authenticator (§7) | `add_authenticator` (`user`, `label`, `secret` base32 **or** `otpauth` link; optional `issuer`, `account`, `algorithm`, `digits`, `period`, `run`) → key (no secret), linked user and current `code` / `nextCode` / `remaining`. The same label on the same user is replaced (`status: updated`) |
 | Payment gateways (§Z) | `list_payment_gateways` (gateway preset ids with config fields + the project's instances with their env vars), `create_payment_instance` (`gateway` preset id, `name`, `slug`, `webhook_url`, `default_outcome`, `config`) → instance, URLs and `connect.env` (the env vars the Connect panel shows) |
 | Webhook endpoints (§G) | `create_webhook_endpoint` (`path`, `name`, `method`, `schema`, `response {status, headers, body, delayMs, rejectInvalid}`) → endpoint, `url` and `urls.fromContainers` |
@@ -7633,3 +7634,52 @@ those hosts become `/nafath/_host/…`:
   pending decisions and callbacks.
 - **Dashboard:** **Providers → Nafath** (instances with Connect, Settings, Requests and Faults tabs) and the user
   workspace's Nafath card and tab. GUIDE §18.
+
+---
+
+## AK. Project modules (which feature areas a project shows)
+
+stubyard has many feature areas (email, SMS, payments, Nafath, storyboards…). A project can pick the ones it uses, so
+the dashboard shows only those: the sidebar, the pickers and the Connect lists. A project without the setting shows
+everything, including areas added in later releases. The API and `create_project` default to everything; the
+dashboard's New project dialog starts with Email + 2FA (`{ "on": ["email", "twofa"] }`) and offers presets for the rest.
+
+What a hidden module takes out of the dashboard:
+
+- its sidebar entries, its Providers tab and its gateways in the add dialogs, and its commands and provider instances in
+  the command palette (Ctrl+K);
+- its sections on **Connect your app** (email, SMS and WhatsApp instances, login providers, storage, Nafath, webhook
+  endpoints), with a line saying how many are hidden;
+- on the overview: the Latest codes strip (no messaging module on), walkthroughs (`storyboards`) and files (`storage`);
+- on a test user's page: the inbox channels of hidden messaging modules (their messages, filter tabs and reply
+  channels), the Latest code / Latest link cards (no messaging module on), the Messages, Push and Nafath tabs, and the
+  2FA (`twofa`) and Nafath cards. A link to a hidden tab (`?view=push`) opens the first tab that is shown.
+
+- **Stored in** `settings.modules` of the project: `{ "on": ["email", "sms", "payments"], "gateways": ["moyasar", "tap"] }`.
+  `settings.modules` absent = everything on. A list only shows the areas in it, so areas added later stay hidden until
+  they are added to the list.
+- **Module ids:** `email`, `sms`, `whatsapp`, `push`, `login`, `twofa`, `nafath`, `payments`, `einvoice`, `storage`,
+  `mocks`, `webhooks`, `llm`, `auto-replies`, `scheduled`, `storyboards`, `runs`, `chat`, `mcp-tester`. Unknown ids
+  answer **400**. The core sections (Overview, Users, Features, Traffic, Connect your app, Settings, Members) are always
+  on and are not modules.
+- **Gateways:** `gateways` is a list of payment gateway ids (the preset ids of §Z, e.g. `moyasar`, `tap`,
+  `stripe-checkout`). It only counts while `payments` is in `on` (it is dropped otherwise). Without `gateways`, every
+  gateway shows. A list that names every gateway is stored as no list, so gateways added later show too. `gateways: []`
+  shows none (the add dialog then points to Settings → Modules).
+- **Display only:** a hidden module still works. Requests to its fake APIs are served and logged, the REST API and MCP
+  tools still reach it, and existing instances and data stay. Turning a module off hides it; it deletes nothing. The one
+  creation-time effect: a new project without `email` gets no default SMTP email instance.
+- **Change it:** `PATCH /api/projects/<slug>` with `{"settings":{"modules":{"on":["email","sms"]}}}`; `{"settings":{"modules":null}}`
+  puts everything back on. Other settings are kept. `settings` on create must be an object (anything else answers
+  **400**). Export and import keep it (an import from a newer release drops the ids it does not know; if that leaves no
+  module although the file named some, the project gets everything; a file with `"on": []` stays empty).
+
+```bash
+curl -s -X POST http://localhost:4000/api/projects -H 'content-type: application/json' \
+  -d '{"name":"Saudi app","settings":{"modules":{"on":["sms","nafath","payments"],"gateways":["moyasar","tap"]}}}'
+```
+
+**MCP:** `create_project` takes an optional `modules`: `{ on, gateways }` (the schema lists the ids). A plain list of
+ids (`["sms","nafath","payments"]`) is accepted too and means `{ on: [...] }`. Omit it for everything. A bad id comes back as a tool error (`stubyard answered 400: modules.on:
+unknown module "…"`). `list_projects` shows each project's `modules`, or `"all"`. There is no MCP tool to change the
+modules of an existing project: use the PATCH above.

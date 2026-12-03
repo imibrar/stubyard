@@ -21,6 +21,7 @@ import { registeredRoutes } from '../../access/hook.js';
 import { routeAccess, type RouteAccess } from '../../access/permissions.js';
 import type { Principal } from '../../access/service.js';
 import { hostHttpBase, hostHttpsBase } from '../../config.js';
+import { GATEWAY_IDS, MODULE_IDS } from '../../projects/modules.js';
 
 /**
  * MCP server (Model Context Protocol, Streamable HTTP transport, JSON responses) at /mcp.
@@ -67,10 +68,13 @@ const RUN = s('Test run key or id (see start_run): scope the call to that run (i
 const TOOLS: Tool[] = [
   {
     name: 'list_projects',
-    description: 'List stubyard projects (one per app under test) with counts.',
+    description: 'List stubyard projects (one per app under test) with counts. Each project has `modules`: the feature areas shown in its dashboard ({ on, gateways? }), or "all".',
     inputSchema: obj({}),
     annotations: { readOnlyHint: true },
-    call: () => ['GET', '/api/projects'],
+    run: async (_a, { api }) => {
+      const list = (await api('GET', '/api/projects')) as Json[];
+      return list.map((p) => ({ ...p, modules: (p.settings as Json | undefined)?.modules ?? 'all' }));
+    },
   },
   {
     name: 'list_test_users',
@@ -658,7 +662,8 @@ const TOOLS: Tool[] = [
   {
     name: 'create_project',
     description:
-      'Create a stubyard project for an app (with an SMTP email instance) and generate test users, e.g. roles [{"role":"admin","count":1},{"role":"customer","count":9}]. ' +
+      'Create a stubyard project for an app (with an SMTP email instance, unless `modules` leaves email out) and generate test users, e.g. roles [{"role":"admin","count":1},{"role":"customer","count":9}]. ' +
+      'Optional `modules` picks the feature areas the dashboard shows for this project (display only: traffic to a hidden module still works); omit it for everything. ' +
       'Returns the project and its test users.',
     inputSchema: obj(
       {
@@ -668,12 +673,29 @@ const TOOLS: Tool[] = [
         roles: { type: 'array', description: 'Test users to generate per role', items: obj({ role: s('Role name'), count: n('How many') }, ['role', 'count']) },
         admins: n('Shortcut: number of admin users'),
         customers: n('Shortcut: number of customer users'),
+        modules: {
+          type: 'object',
+          description:
+            'Feature areas to show for this project: { on: [module ids], gateways?: [payment gateway ids] }. A plain array of module ids is also accepted (same as { on: [...] }). ' +
+            'Omit for everything on. Unknown ids are rejected.',
+          properties: {
+            on: { type: 'array', description: 'Module ids to show', items: { type: 'string', enum: [...MODULE_IDS] } },
+            gateways: { type: 'array', description: 'Payment gateways to show (only with payments on); omit for every gateway', items: { type: 'string', enum: [...GATEWAY_IDS] } },
+          },
+        },
       },
       ['name'],
     ),
     run: async (a, { api }) => {
       const gen = a.roles || a.admins || a.customers ? { roles: a.roles, admins: a.admins, customers: a.customers } : undefined;
-      const project = (await api('POST', '/api/projects', { name: a.name, slug: a.slug, description: a.description, generateUsers: gen })) as Json;
+      const modules = Array.isArray(a.modules) ? { on: a.modules } : a.modules;
+      const project = (await api('POST', '/api/projects', {
+        name: a.name,
+        slug: a.slug,
+        description: a.description,
+        generateUsers: gen,
+        ...(modules !== undefined && modules !== null ? { settings: { modules } } : {}),
+      })) as Json;
       const users = await api('GET', `/api/projects/${enc(String(project.slug))}/users`);
       return { project, users };
     },
@@ -742,6 +764,7 @@ const TOOLS: Tool[] = [
 const P = '/api/projects/p';
 const COMPOSITE_ROUTE: Record<string, [method: string, path: string]> = {
   // http/routes/mcp.ts
+  list_projects: ['GET', '/api/projects'],
   create_project: ['POST', '/api/projects'],
   check_run: ['GET', `${P}/runs/x/verdict`],
   lint_report: ['GET', `${P}/lint`],

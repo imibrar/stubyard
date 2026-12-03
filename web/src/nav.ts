@@ -6,9 +6,11 @@
  * Routes are unchanged from 0.14: every path below is relative to /p/:slug ('' = the project home).
  * Old tab ids keep working: each TabDef can list aliases that resolve to it (see resolveTab).
  */
+import { useMemo } from 'react';
 import type { Overview } from './api';
 import { isTeamsAdmin, useAuth } from './auth';
 import type { IconName } from './components/people';
+import { isModuleOn, navItemOn, providerCategoryOn, useModules, type ModuleId } from './modules';
 
 export interface TabDef {
   /** Canonical id, as written in ?tab= (or the path segment when `path` is set). */
@@ -65,6 +67,14 @@ export interface GlobalNavItem {
 
 const unreadOfUsers = (ov: Overview) => ov.users.reduce((n, u) => n + (u.inbox ? u.inbox.email.unread + u.inbox.sms.unread + u.inbox.whatsapp.unread : 0), 0);
 const unassignedUnread = (ov: Overview) => ov.unassigned.email.unread + ov.unassigned.sms.unread + ov.unassigned.whatsapp.unread;
+
+/** Instances per Providers-page category, only the categories this project's modules show (null while not reported). */
+export const visibleProviderCounts = (ov: Overview): Record<string, number> | null =>
+  ov.providerCounts ? Object.fromEntries(Object.entries(ov.providerCounts).filter(([k]) => providerCategoryOn(k, (id) => isModuleOn(ov.project.settings, id)))) : null;
+
+/** stats.providers (email, SMS and WhatsApp instances) limited to the channels this project's modules show. */
+export const visibleChannelProviders = (ov: Overview): number =>
+  ov.project.settings.modules ? ov.providers.filter((p) => providerCategoryOn(p.channel, (id) => isModuleOn(ov.project.settings, id))).length : ov.stats.providers;
 
 // ---------------- tab registries (ids are the ones the pages already use) ----------------
 
@@ -169,6 +179,7 @@ export const MCP_TABS: TabDef[] = [
 /** /p/:slug/settings?tab= */
 export const SETTINGS_TABS: TabDef[] = [
   { id: 'general', label: 'General', keywords: 'name description otp regex roles password phone prefix email domain app origins' },
+  { id: 'modules', label: 'Modules', keywords: 'modules features sections hide show payments gateways email sms 2fa' },
   { id: 'data', label: 'Data', keywords: 'retention auto reset export import' },
   { id: 'checks', label: 'Checks & time', keywords: 'content checks clock offsets time travel reset rules' },
   { id: 'audit', label: 'Audit log', keywords: 'audit log history changes who members exports' },
@@ -238,7 +249,7 @@ export const NAV_GROUPS: NavGroup[] = [
         keywords: 'providers instances email sms whatsapp login',
         tabs: PROVIDER_TABS,
         count: (ov) => {
-          const c = ov.providerCounts;
+          const c = visibleProviderCounts(ov);
           const n = c ? Object.values(c).reduce((a, b) => a + b, 0) : ov.providers.length;
           const title = c ? Object.entries(c).filter(([, v]) => v > 0).map(([k, v]) => `${k} ${v}`).join(' · ') : undefined;
           return { n, kind: 'hint', title };
@@ -305,12 +316,30 @@ export const GLOBAL_NAV: GlobalNavItem[] = [
 
 // ---------------- visibility per sign-in mode ----------------
 
-/** The project nav groups for the current sign-in mode (Members only in Teams mode). */
+/**
+ * The project nav groups for the current sign-in mode (Members only in Teams mode) and the project's modules: items
+ * of hidden modules go, Providers keeps only the visible categories, and groups left empty disappear.
+ */
 export function useNavGroups(): NavGroup[] {
   const teams = useAuth().mode === 'teams';
-  return teams ? NAV_GROUPS : NAV_GROUPS_OPEN;
+  const { all, isOn } = useModules();
+  return useMemo(() => {
+    const base = teams ? NAV_GROUPS : NAV_GROUPS_OPEN;
+    return all ? base : filterNavGroups(base, isOn);
+  }, [teams, all, isOn]);
 }
 const NAV_GROUPS_OPEN: NavGroup[] = NAV_GROUPS.map((g) => ({ ...g, items: g.items.filter((i) => !i.teamsOnly) }));
+
+function filterNavGroups(groups: NavGroup[], isOn: (id: ModuleId) => boolean): NavGroup[] {
+  return groups
+    .map((g) => ({
+      ...g,
+      items: g.items
+        .filter((i) => navItemOn(i.id, isOn))
+        .map((i) => (i.id === 'providers' ? { ...i, tabs: i.tabs?.filter((t) => providerCategoryOn(t.id, isOn)) } : i)),
+    }))
+    .filter((g) => g.items.length > 0);
+}
 
 /** The workspace entries for the current user (Team only for instance admins in Teams mode). */
 export function useGlobalNav(): GlobalNavItem[] {

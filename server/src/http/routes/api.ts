@@ -12,6 +12,7 @@ import type { Run } from '../../repos/runs.js';
 import type { LogQuery } from '../../repos/logs.js';
 import { runParam } from './runs.js';
 import { requireProjectVisible, requireRecordAccess, visibleProjectIds } from '../../access/scope.js';
+import { isModuleOn } from '../../projects/modules.js';
 import { Readable } from 'node:stream';
 
 type Params = { slug: string; id: string; instance: string };
@@ -88,8 +89,8 @@ export async function registerApiRoutes(app: FastifyInstance, hub: Hub): Promise
         description: b.description ? String(b.description) : undefined,
         settings: (b.settings as Project['settings']) ?? undefined,
       });
-      // Every project starts with an SMTP email instance so email works immediately.
-      hub.providers.create(p.id, { preset: 'smtp', slug: 'mail', name: 'SMTP', labels: ['transactional'], isDefault: true });
+      // Every project starts with an SMTP email instance so email works immediately (unless its modules leave email out).
+      if (isModuleOn(p.settings, 'email')) hub.providers.create(p.id, { preset: 'smtp', slug: 'mail', name: 'SMTP', labels: ['transactional'], isDefault: true });
       const gen = b.generateUsers as GenerateOpts | undefined;
       if (gen) generateUsers(hub, p, gen);
       return p;

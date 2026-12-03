@@ -1,6 +1,8 @@
 import { useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
-import { api, type Project } from '../api';
+import { api, type Project, type ProjectModules } from '../api';
+import { ModulePicker, moduleChips, modulesOn, modulesSummary, SmsHint } from '../components/ModulePicker';
+import { MODULE_IDS } from '../modules';
 import { DEFAULT_ROLES, Icon, RoleCountsEditor, type RoleCount } from '../components/people';
 import { Empty, ErrorBox, Modal, timeAgo } from '../components/ui';
 import { useProjects } from '../context';
@@ -70,6 +72,7 @@ export default function ProjectsPage() {
                 )}
               </div>
               <p className="project-desc">{p.description || <span className="faint">No description</span>}</p>
+              {p.settings?.modules && <ProjectModuleChips modules={p.settings.modules} />}
               <dl className="project-stats">
                 <div>
                   <dt>Users</dt>
@@ -102,24 +105,53 @@ export default function ProjectsPage() {
   );
 }
 
+/** Up to 4 module chips and "+n" for a project with a curated module list. */
+function ProjectModuleChips({ modules }: { modules: ProjectModules }) {
+  const { shown, more } = moduleChips(modules);
+  const label = modulesSummary(modules);
+  if (shown.length === 0) {
+    return (
+      <ul className="project-modules" aria-label="Modules">
+        <li className="project-module more">Core sections only</li>
+      </ul>
+    );
+  }
+  return (
+    <ul className="project-modules" aria-label={`Modules: ${label}`} title={label}>
+      {shown.map((m) => (
+        <li key={m.id} className="project-module">
+          <Icon name={m.icon} size={11} />
+          {m.label}
+        </li>
+      ))}
+      {more > 0 && <li className="project-module more">+{more}</li>}
+    </ul>
+  );
+}
+
 function NewProjectModal({ onClose, onCreated }: { onClose: () => void; onCreated: () => void }) {
   const nav = useNavigate();
+  const [step, setStep] = useState<1 | 2>(1);
   const [name, setName] = useState('');
   const [slug, setSlug] = useState('');
   const [generate, setGenerate] = useState(true);
   const [roles, setRoles] = useState<RoleCount[]>(DEFAULT_ROLE_COUNTS);
+  // null = Everything (the default; nothing is sent).
+  const [modules, setModules] = useState<ProjectModules | null>({ on: ['email', 'twofa'] }); // new projects start small: Email + 2FA
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const autoSlug = name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
+  const canCreate = !!name.trim() && !busy;
 
   const submit = async () => {
+    if (!canCreate) return;
     setBusy(true);
     setError(null);
     try {
       const p = await api.post<Project>('/api/projects', {
         name,
         slug: slug || undefined,
-        settings: { roles: roles.map((r) => r.role).filter(Boolean) },
+        settings: { roles: roles.map((r) => r.role).filter(Boolean), ...(modules ? { modules } : {}) },
         generateUsers: generate ? { roles: roles.filter((r) => r.role && r.count > 0) } : undefined,
       });
       onCreated();
@@ -132,40 +164,89 @@ function NewProjectModal({ onClose, onCreated }: { onClose: () => void; onCreate
     }
   };
 
+  const steps = [
+    { n: 1 as const, label: 'Details' },
+    { n: 2 as const, label: 'Modules' },
+  ];
+
   return (
     <Modal
       title="New project"
+      wide={step === 2}
       onClose={onClose}
       footer={
         <>
-          <button className="btn" onClick={onClose}>
-            Cancel
-          </button>
-          <button className="btn primary" disabled={!name.trim() || busy} onClick={submit}>
+          <div className="np-foot-summary" aria-live="polite">
+            {step === 2 && (
+              <>
+                <strong>{modulesSummary(modules)}</strong>
+                <SmsHint value={modules} />
+              </>
+            )}
+          </div>
+          {step === 1 ? (
+            <button className="btn" onClick={onClose}>
+              Cancel
+            </button>
+          ) : (
+            <button className="btn" onClick={() => setStep(1)}>
+              Back
+            </button>
+          )}
+          {step === 1 && (
+            <button className="btn" onClick={() => setStep(2)}>
+              Next: modules
+            </button>
+          )}
+          <button className="btn primary" disabled={!canCreate} onClick={submit} title={!name.trim() ? 'Give the project a name first' : undefined}>
             Create project
           </button>
         </>
       }
     >
-      <form className="form" onSubmit={(e) => (e.preventDefault(), void submit())}>
+      <div className="np-body" data-step={step}>
+        <ol className="np-steps" aria-label="Steps">
+          {steps.map((s) => (
+            <li key={s.n}>
+              <button type="button" className={`np-step ${s.n < step ? 'done' : ''}`} aria-current={s.n === step ? 'step' : undefined} onClick={() => setStep(s.n)}>
+                <span className="np-step-n">{s.n < step ? <Icon name="check" size={11} /> : s.n}</span>
+                {s.label}
+              </button>
+            </li>
+          ))}
+        </ol>
         <ErrorBox error={error} />
-        <div className="form form-2">
-          <label className="field">
-            Name
-            <input autoFocus value={name} onChange={(e) => setName(e.target.value)} placeholder="Hyper" />
-          </label>
-          <label className="field">
-            Slug <span className="hint">URLs and SMTP username</span>
-            <input value={slug} onChange={(e) => setSlug(e.target.value)} placeholder={autoSlug || 'hyper'} />
-          </label>
-        </div>
-        <label className="row">
-          <input type="checkbox" checked={generate} onChange={(e) => setGenerate(e.target.checked)} /> Generate test users
-        </label>
-        {generate && <RoleCountsEditor value={roles} onChange={setRoles} suggestions={DEFAULT_ROLES} />}
-        <button type="submit" hidden />
-      </form>
+        {step === 1 ? (
+          <form className="form" onSubmit={(e) => (e.preventDefault(), void submit())}>
+            <div className="form form-2">
+              <label className="field">
+                Name
+                <input autoFocus value={name} onChange={(e) => setName(e.target.value)} placeholder="Hyper" />
+              </label>
+              <label className="field">
+                Slug <span className="hint">URLs and SMTP username</span>
+                <input value={slug} onChange={(e) => setSlug(e.target.value)} placeholder={autoSlug || 'hyper'} />
+              </label>
+            </div>
+            <label className="row">
+              <input type="checkbox" checked={generate} onChange={(e) => setGenerate(e.target.checked)} /> Generate test users
+            </label>
+            {generate && <RoleCountsEditor value={roles} onChange={setRoles} suggestions={DEFAULT_ROLES} />}
+            <div className="np-modules-line">
+              <Icon name="sliders" size={14} />
+              <span className="grow">
+                Modules: <strong>{modulesSummary(modules)}</strong>
+              </span>
+              <button type="button" className="btn xs" onClick={() => setStep(2)}>
+                Choose modules · {modules ? `${modulesOn(modules).size} of ${MODULE_IDS.length}` : `all ${MODULE_IDS.length}`} selected
+              </button>
+            </div>
+            <button type="submit" hidden />
+          </form>
+        ) : (
+          <ModulePicker value={modules} onChange={setModules} stickySummary={false} />
+        )}
+      </div>
     </Modal>
   );
 }
-

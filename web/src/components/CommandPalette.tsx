@@ -6,6 +6,7 @@ import { useFocusTrap } from './layout/hooks';
 import { Avatar, Icon, roleStyle } from './people';
 import { densityLabel, type ShellPrefs } from './StatusMenu';
 import { useCopy } from './ui';
+import { providerCategoryOn, useModules } from '../modules';
 
 export interface PaletteItem {
   group: string;
@@ -35,6 +36,7 @@ export function CommandPalette({ onClose, prefs, onShortcuts }: { onClose: () =>
   const { theme, toggleTheme, density, cycleDensity } = prefs;
   const NAV_GROUPS = useNavGroups();
   const GLOBAL_NAV = useGlobalNav();
+  const { isOn } = useModules();
 
   const items = useMemo(() => {
     const out: PaletteItem[] = [];
@@ -93,11 +95,15 @@ export function CommandPalette({ onClose, prefs, onShortcuts }: { onClose: () =>
         ['New storyboard', 'storyboards?edit=new', 'create walkthrough'],
         ['New webhook endpoint', 'webhooks?tab=receive&new=endpoint', 'create receive url'],
       ];
+      // Only actions whose section is shown (the project's modules can hide it).
+      const shown = new Set(NAV_GROUPS.flatMap((g) => g.items.map((i) => i.path)));
       for (const [label, path, kw] of actions) {
         const [p, qs] = path.split('?');
+        if (!shown.has(p)) continue;
         out.push({ group: 'Actions', label, keywords: kw, icon: <Icon name="plus" />, run: go(`${projectPath(slug, p)}${qs ? `?${qs}` : ''}`) });
       }
       for (const p of overview.providers) {
+        if (!providerCategoryOn(p.channel, isOn)) continue;
         out.push({
           group: 'Provider instances',
           label: p.name,
@@ -133,7 +139,7 @@ export function CommandPalette({ onClose, prefs, onShortcuts }: { onClose: () =>
       const hay = `${i.label} ${i.hint ?? ''} ${i.keywords ?? ''} ${i.group}`.toLowerCase();
       return words.every((w) => hay.includes(w));
     });
-  }, [q, project, projects, nav, copy, theme, toggleTheme, density, cycleDensity, onShortcuts, NAV_GROUPS, GLOBAL_NAV]);
+  }, [q, project, projects, nav, copy, theme, toggleTheme, density, cycleDensity, onShortcuts, NAV_GROUPS, GLOBAL_NAV, isOn]);
 
   useEffect(() => setActive(0), [q]);
   useEffect(() => {

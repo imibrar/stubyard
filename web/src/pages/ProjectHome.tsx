@@ -10,6 +10,8 @@ import { useGate } from '../auth';
 import { useDebounced, useFetch, useHubEvents, useNewAction } from '../hooks';
 import { LintCounter } from '../components/Lint';
 import { StatTile, StatTiles } from '../components/layout';
+import { anyMessagingOn, navItemOn, useModules } from '../modules';
+import { visibleChannelProviders } from '../nav';
 
 const CHANNELS: Channel[] = ['email', 'sms', 'whatsapp'];
 export const unread = (u: TestUser) => (u.inbox ? u.inbox.email.unread + u.inbox.sms.unread + u.inbox.whatsapp.unread : 0);
@@ -81,6 +83,7 @@ export function PinnedCard({ user: u, index }: { user: TestUser; index: number }
   const { slug } = useProject();
   const nav = useNavigate();
   const copy = useCopy();
+  const { isOn } = useModules();
   const code = u.latest?.otp;
   return (
     <div className="card pin-card" style={roleStyle(u.role)} onClick={() => nav(`/p/${slug}/users/${u.id}`)} role="link" tabIndex={0} onKeyDown={(e) => e.key === 'Enter' && nav(`/p/${slug}/users/${u.id}`)}>
@@ -116,7 +119,7 @@ export function PinnedCard({ user: u, index }: { user: TestUser; index: number }
       </div>
       <div className="row nowrap small">
         <div className="channel-counts grow">
-          {CHANNELS.map((c) => {
+          {CHANNELS.filter((c) => isOn(c)).map((c) => {
             const n = u.inbox?.[c];
             return (
               <span key={c} className={`chan ${n?.unread ? 'has' : ''}`} title={`${CHANNEL_LABEL[c]}: ${n?.unread ?? 0} unread / ${n?.total ?? 0}`}>
@@ -286,27 +289,37 @@ export function RecentActivity() {
 export function HomeStats({ className = '' }: { className?: string }) {
   const { slug, overview } = useProject();
   const { stats, users } = overview;
+  const { isOn } = useModules();
   const unreadN = users.reduce((n, u) => n + unread(u), 0);
+  // Tiles of hidden modules go: Unread needs a messaging module, Providers a module with a provider category.
   return (
     <StatTiles label="Project numbers" compact className={className}>
       <StatTile label="Users" icon={<Icon name="users" size={14} />} value={stats.users} sub={`${users.filter((u) => u.pinned > 0).length} pinned`} to={`/p/${slug}/users`} />
-      <StatTile label="Unread" icon={<Icon name="inbox" size={14} />} value={unreadN} sub={`of ${stats.messages} messages`} tone={unreadN ? 'accent' : undefined} to={`/p/${slug}/users`} />
-      <StatTile label="Providers" icon={<Icon name="plug" size={14} />} value={stats.providers} sub="email, SMS, login, payments…" to={`/p/${slug}/providers`} />
+      {anyMessagingOn(isOn) && <StatTile label="Unread" icon={<Icon name="inbox" size={14} />} value={unreadN} sub={`of ${stats.messages} messages`} tone={unreadN ? 'accent' : undefined} to={`/p/${slug}/users`} />}
+      {navItemOn('providers', isOn) && <StatTile label="Providers" icon={<Icon name="plug" size={14} />} value={visibleChannelProviders(overview)} sub="email, SMS, login, payments…" to={`/p/${slug}/providers`} />}
       <StatTile label="Requests" icon={<Icon name="activity" size={14} />} value={stats.logs} sub="in the traffic log" to={`/p/${slug}/traffic`} />
     </StatTiles>
   );
 }
 
+/** The getting-started steps; Providers and First message only when the project's modules show them. */
+export function useSetupSteps(): { done: boolean; label: string; hint: string; to: string; cta: string }[] {
+  const { slug, overview } = useProject();
+  const { isOn } = useModules();
+  const { stats } = overview;
+  const providers = visibleChannelProviders(overview);
+  return [
+    { done: stats.users > 0, label: 'Test users', hint: stats.users ? `${stats.users} users with inboxes` : 'Generate users per role', to: `/p/${slug}/users?new=generate`, cta: stats.users ? 'Users' : 'Generate' },
+    ...(navItemOn('providers', isOn) ? [{ done: providers > 0, label: 'Providers', hint: providers ? `${providers} fake providers running` : 'Add an email, SMS or login provider', to: `/p/${slug}/providers`, cta: providers ? 'Open' : 'Add' }] : []),
+    { done: stats.logs > 0, label: 'Connect your app', hint: stats.logs ? 'Your app is sending requests' : 'Point your app at stubyard', to: `/p/${slug}/setup`, cta: 'Snippets' },
+    ...(anyMessagingOn(isOn) ? [{ done: stats.messages > 0, label: 'First message', hint: stats.messages ? `${stats.messages} messages received` : 'Send a sign-up or login code', to: `/p/${slug}/traffic`, cta: 'Traffic' }] : []),
+  ];
+}
+
 /** Getting started: what is set up, with a link for each step. */
 export function SetupStatus() {
-  const { slug, overview } = useProject();
-  const { stats } = overview;
-  const steps: { done: boolean; label: string; hint: string; to: string; cta: string }[] = [
-    { done: stats.users > 0, label: 'Test users', hint: stats.users ? `${stats.users} users with inboxes` : 'Generate users per role', to: `/p/${slug}/users?new=generate`, cta: stats.users ? 'Users' : 'Generate' },
-    { done: stats.providers > 0, label: 'Providers', hint: stats.providers ? `${stats.providers} fake providers running` : 'Add an email, SMS or login provider', to: `/p/${slug}/providers`, cta: stats.providers ? 'Open' : 'Add' },
-    { done: stats.logs > 0, label: 'Connect your app', hint: stats.logs ? 'Your app is sending requests' : 'Point your app at stubyard', to: `/p/${slug}/setup`, cta: 'Snippets' },
-    { done: stats.messages > 0, label: 'First message', hint: stats.messages ? `${stats.messages} messages received` : 'Send a sign-up or login code', to: `/p/${slug}/traffic`, cta: 'Traffic' },
-  ];
+  const { slug } = useProject();
+  const steps = useSetupSteps();
   const done = steps.filter((s) => s.done).length;
   return (
     <section className="card setup-card" aria-labelledby="setup-h">

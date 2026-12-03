@@ -4,7 +4,7 @@ import type { Message } from '../api';
 import { useProjectMaybe, useProjects, type ProjectState } from '../context';
 import { BottomBar, SubNav, TopNav } from './shell/CanvasNav';
 import { useHubEvents } from '../hooks';
-import { findNavItem, NAV_GROUPS, projectPath, pushRecent, useGlobalNav, useNavGroups, type NavItem } from '../nav';
+import { findNavItem, projectPath, pushRecent, useGlobalNav, useNavGroups, type NavItem } from '../nav';
 import { CommandPalette } from './CommandPalette';
 import { AppShell } from './layout/AppShell';
 import { Icon } from './people';
@@ -56,6 +56,7 @@ export function Shell({ children }: { children: ReactNode }) {
   }, [location.pathname, location.search, project?.slug]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const pinned = usePinnedUsers(project);
+  const navGroups = useNavGroups();
 
   // Global keyboard shortcuts: Ctrl/Cmd+K, "/", 1-9 (pinned users), g-sequences, "?".
   const gPending = useRef<number>(0);
@@ -70,7 +71,7 @@ export function Shell({ children }: { children: ReactNode }) {
       if (gPending.current && Date.now() - gPending.current < 1200) {
         gPending.current = 0;
         const id = GO_KEYS[e.key];
-        const item = id && NAV_GROUPS.flatMap((g) => g.items).find((i) => i.id === id);
+        const item = id && navGroups.flatMap((g) => g.items).find((i) => i.id === id);
         if (item && project) {
           e.preventDefault();
           nav(projectPath(project.slug, item.path));
@@ -94,7 +95,7 @@ export function Shell({ children }: { children: ReactNode }) {
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [project, pinned, nav, paletteOpen]);
+  }, [project, pinned, nav, paletteOpen, navGroups]);
 
   // New codes: in-app toast, plus a desktop notification when enabled and the tab is in the background.
   const usersRef = useRef(project?.overview.users);
@@ -191,19 +192,20 @@ function ProjectSidebar({ project, pinned }: { project: ProjectState; pinned: Pr
   const location = useLocation();
   const rel = location.pathname.replace(new RegExp(`^/p/${slug}/?`), '');
   const activeId = findNavItem(rel)?.item.id;
-  const inbox = NAV_GROUPS.find((g) => g.id === 'inbox')!;
-  const item = (id: string) => inbox.items.find((i) => i.id === id)!;
-  const unassigned = item('unassigned');
   const groups = useNavGroups();
+  // Hidden when no messaging module is on.
+  const unassigned = groups.find((g) => g.id === 'inbox')?.items.find((i) => i.id === 'unassigned');
   return (
     <>
       <NavEntry to={`/p/${slug}`} end icon="home" label={overview.project.name} />
       <UserSwitcher project={project} pinned={pinned} />
-      <NavLink to={projectPath(slug, unassigned.path)} className="nav-link">
-        <Icon name={unassigned.icon} />
-        <span className="label">{unassigned.label}</span>
-        <CountBadge item={unassigned} overview={overview} />
-      </NavLink>
+      {unassigned && (
+        <NavLink to={projectPath(slug, unassigned.path)} className="nav-link">
+          <Icon name={unassigned.icon} />
+          <span className="label">{unassigned.label}</span>
+          <CountBadge item={unassigned} overview={overview} />
+        </NavLink>
+      )}
       {groups.map((g) => {
         const items = g.items.filter((i) => !['overview', 'users', 'unassigned'].includes(i.id));
         if (!items.length) return null;

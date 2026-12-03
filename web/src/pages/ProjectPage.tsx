@@ -2,6 +2,8 @@ import { useMemo, useState, type ReactNode } from 'react';
 import { Link, Route, Routes, useLocation, useNavigate, useParams } from 'react-router-dom';
 import { api, type Overview, type SetupGuide } from '../api';
 import { AuthenticatorsTab } from '../components/Authenticators';
+import { ModuleGuard as Mod, ModuleOff } from '../components/ModuleOff';
+import { ModulesSettings } from '../components/ModulesSettings';
 import { DEFAULT_ROLES, Icon } from '../components/people';
 import { Shell } from '../components/Shell';
 import { TrafficLog } from '../components/TrafficLog';
@@ -33,6 +35,7 @@ import UserWorkspace from './UserWorkspace';
 import { ContentChecksCard } from '../components/Lint';
 import { PageHeader, SettingsLayout, useQueryTab, type Crumb, type PageHeaderProps } from '../components/layout';
 import { findNavItem, projectPath, SETTINGS_TABS } from '../nav';
+import { anyMessagingOn, setupSectionOn, useModules } from '../modules';
 import { TimeOffsetsCard } from '../components/TimeOffsets';
 import { useAuth, useGate } from '../auth';
 import AuditLog from '../components/AuditLog';
@@ -68,7 +71,7 @@ export default function ProjectPage() {
             <Route index element={<ProjectOverview />} />
             <Route path="users" element={<UsersPage />} />
             <Route path="users/:userId" element={<UserWorkspace />} />
-            <Route path="unassigned" element={<UserWorkspace unassigned />} />
+            <Route path="unassigned" element={<UnassignedRoute />} />
             <Route
               path="traffic"
               element={
@@ -80,23 +83,24 @@ export default function ProjectPage() {
               }
             />
             <Route path="providers/*" element={<ProvidersPage />} />
-            <Route path="mocks" element={<MocksPage />} />
-            <Route path="llm/*" element={<LlmMocksPage />} />
-            <Route path="webhooks" element={<WebhooksPage />} />
-            <Route path="auto-replies" element={<AutoRepliesPage />} />
-            <Route path="storyboards/*" element={<StoryboardsPage />} />
+            <Route path="mocks" element={<Mod module="mocks"><MocksPage /></Mod>} />
+            <Route path="llm/*" element={<Mod module="llm"><LlmMocksPage /></Mod>} />
+            <Route path="webhooks" element={<Mod module="webhooks"><WebhooksPage /></Mod>} />
+            <Route path="auto-replies" element={<Mod module="auto-replies"><AutoRepliesPage /></Mod>} />
+            <Route path="storyboards/*" element={<Mod module="storyboards"><StoryboardsPage /></Mod>} />
             <Route path="features" element={<FeaturesPage />} />
-            <Route path="push/*" element={<PushPage />} />
-            <Route path="scheduled" element={<ScheduledPage />} />
-            <Route path="payments/*" element={<PaymentsPage />} />
-            <Route path="einvoice/*" element={<EinvoicePage />} />
-            <Route path="runs/*" element={<RunsPage />} />
-            <Route path="storage" element={<StoragePage />} />
-            <Route path="mcp-tester" element={<McpTesterPage />} />
-            <Route path="chat/*" element={<ChatPage />} />
+            <Route path="push/*" element={<Mod module="push"><PushPage /></Mod>} />
+            <Route path="scheduled" element={<Mod module="scheduled"><ScheduledPage /></Mod>} />
+            <Route path="payments/*" element={<Mod module="payments"><PaymentsPage /></Mod>} />
+            <Route path="einvoice/*" element={<Mod module="einvoice"><EinvoicePage /></Mod>} />
+            <Route path="runs/*" element={<Mod module="runs"><RunsPage /></Mod>} />
+            <Route path="storage" element={<Mod module="storage"><StoragePage /></Mod>} />
+            <Route path="mcp-tester" element={<Mod module="mcp-tester"><McpTesterPage /></Mod>} />
+            <Route path="chat/*" element={<Mod module="chat"><ChatPage /></Mod>} />
             <Route
               path="authenticator"
               element={
+                <Mod module="twofa">
                 <AuthenticatorsTab
                   slug={slug}
                   users={state.overview.users}
@@ -106,6 +110,7 @@ export default function ProjectPage() {
                     </Page>
                   )}
                 />
+                </Mod>
               }
             />
             <Route path="setup" element={<SetupTab />} />
@@ -117,6 +122,11 @@ export default function ProjectPage() {
       </Shell>
     </ProjectProvider>
   );
+}
+
+/** The Unassigned inbox: shown while any messaging module (email, SMS, WhatsApp) is on. */
+function UnassignedRoute() {
+  return anyMessagingOn(useModules().isOn) ? <UserWorkspace unassigned /> : <ModuleOff label="Messaging" />;
 }
 
 /**
@@ -152,9 +162,13 @@ function SetupTab() {
 }
 
 function SetupBody({ slug, guide: data, error }: { slug: string; guide: SetupGuide | null; error: string | null }) {
+  const { isOn } = useModules();
   if (error) return <ErrorBox error={error} />;
   if (!data) return <p className="muted">Loading…</p>;
   const guide = { data };
+  // Sections of modules this project hides are left out (the endpoints still work).
+  const sections = data.sections.filter((s) => setupSectionOn(s.id, isOn));
+  const hidden = data.sections.length - sections.length;
   return (
     <div className="stack">
       <div className="card card-pad stack">
@@ -187,8 +201,13 @@ function SetupBody({ slug, guide: data, error }: { slug: string; guide: SetupGui
           The snippets below use <code>localhost</code>; replace it with the host for your setup. For HTTPS, trust the stubyard CA once (see{' '}
           <Link to="/https">HTTPS setup</Link>).
         </p>
+        {hidden > 0 && (
+          <p className="muted small" style={{ margin: 0 }}>
+            {hidden} {hidden === 1 ? 'section is' : 'sections are'} hidden by this project's modules (<Link to={`/p/${slug}/settings?tab=modules`}>Settings → Modules</Link>).
+          </p>
+        )}
       </div>
-      {guide.data.sections.map((s) => {
+      {sections.map((s) => {
         const category = s.instance ? categoryOfSection(s.id) : null;
         return (
         <div key={s.id} className="card card-pad stack">
@@ -342,6 +361,7 @@ function SettingsTab() {
         </div>
       </div>
       )}
+      {tab === 'modules' && <ModulesSettings />}
       {tab === 'data' && <ProjectMaintenance parts={['retention', 'export']} />}
       {tab === 'checks' && (
         <>

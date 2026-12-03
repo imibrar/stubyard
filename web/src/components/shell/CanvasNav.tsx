@@ -196,7 +196,8 @@ export function SubNav({ pinned }: { pinned: TestUser[] }) {
   const { project, group: rawGroup, item } = useNavPosition();
   const groups = useNavGroups();
   if (!project || !rawGroup) return <GlobalSubNav />;
-  const group = groups.find((g) => g.id === rawGroup.id) ?? rawGroup;
+  // A group hidden by the project's modules (direct URL to a turned-off section) shows no pills.
+  const group = groups.find((g) => g.id === rawGroup.id) ?? { ...rawGroup, items: [] };
   const { slug, overview } = project;
   return (
     <div className="subnav">
@@ -287,10 +288,11 @@ export function BottomBar() {
   const { project, group } = useNavPosition();
   const location = useLocation();
   const GLOBAL_NAV = useGlobalNav();
+  const groups = useNavGroups();
   let items: { id: string; label: string; to: string; icon: IconName; active: boolean; badge?: ReactNode }[];
   if (project) {
     const unread = project.overview.users.reduce((n, u) => n + unreadOf(u), 0);
-    items = NAV_GROUPS.map((g) => ({ id: g.id, label: g.label, to: groupHref(project.slug, g), icon: GROUP_ICON[g.id], active: group?.id === g.id, badge: g.id === 'inbox' && unread > 0 ? <span className="count">{unread}</span> : null }));
+    items = groups.map((g) => ({ id: g.id, label: g.label, to: groupHref(project.slug, g), icon: GROUP_ICON[g.id], active: group?.id === g.id, badge: g.id === 'inbox' && unread > 0 ? <span className="count">{unread}</span> : null }));
   } else {
     items = GLOBAL_NAV.filter((g) => !g.external).map((g) => ({ id: g.id, label: g.id === 'global-traffic' ? 'Traffic' : g.id === 'projects' ? 'Projects' : g.label.replace(' setup', ''), to: g.path, icon: g.icon, active: g.path === '/' ? location.pathname === '/' : location.pathname.startsWith(g.path) }));
   }

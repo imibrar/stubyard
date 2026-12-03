@@ -98,6 +98,35 @@ describe('agent setup over MCP', () => {
     const res = await api('POST', '/mcp', { jsonrpc: '2.0', id: ++rpcId, method: 'tools/list', params: {} });
     const names = (res.body.result.tools as { name: string }[]).map((t) => t.name);
     for (const n of ['add_authenticator', 'list_payment_gateways', 'create_payment_instance', 'create_webhook_endpoint']) expect(names).toContain(n);
+    // create_project.modules is a plain object schema (no oneOf); arrays are still accepted by the handler.
+    const modules = (res.body.result.tools as { name: string; inputSchema: any }[]).find((t) => t.name === 'create_project')!.inputSchema.properties.modules;
+    expect(modules.type).toBe('object');
+    expect(modules.oneOf).toBeUndefined();
+    expect(modules.properties.on.items.enum).toContain('nafath');
+    expect(modules.properties.gateways.items.enum).toContain('moyasar');
+  });
+
+  it('create_project takes modules (a list or { on, gateways }) and list_projects shows them', async () => {
+    const asList = await mcp('create_project', { name: 'Gulf', slug: 'gulf', modules: ['sms', 'payments', 'nafath'] });
+    expect(asList.project.settings.modules).toEqual({ on: ['sms', 'nafath', 'payments'] });
+    const asObject = await mcp('create_project', { name: 'Gulf Pay', slug: 'gulf-pay', modules: { on: ['payments'], gateways: ['tap'] } });
+    expect(asObject.project.settings.modules).toEqual({ on: ['payments'], gateways: ['tap'] });
+    // Email left out: no default SMTP instance; "shop" (no modules) keeps its own.
+    expect((await api('GET', '/api/projects/gulf/providers')).body).toEqual([]);
+    expect((await api('GET', '/api/projects/shop/providers')).body.map((p: any) => p.preset)).toContain('smtp');
+
+    const listed = (await mcp('list_projects', {})) as { slug: string; modules: unknown; settings: object }[];
+    expect(listed.find((p) => p.slug === 'shop')!.modules).toBe('all');
+    expect(listed.find((p) => p.slug === 'gulf')!.modules).toEqual({ on: ['sms', 'nafath', 'payments'] });
+    expect(listed.find((p) => p.slug === 'gulf-pay')!.modules).toEqual({ on: ['payments'], gateways: ['tap'] });
+  });
+
+  it('create_project with an unknown module is a clear tool error and creates nothing', async () => {
+    const text = await mcpError('create_project', { name: 'Bad Mods', slug: 'bad-mods', modules: ['sms', 'telepathy'] });
+    expect(text).toMatch(/400/);
+    expect(text).toMatch(/unknown module "telepathy"/);
+    expect((await api('GET', '/api/projects/bad-mods')).status).toBe(404);
+    expect(await mcpError('create_project', { name: 'Bad Gw', slug: 'bad-gw', modules: { on: ['payments'], gateways: ['bitpay'] } })).toMatch(/unknown gateway "bitpay"/);
   });
 
   it('add_authenticator registers a base32 key for a test user and returns the current code', async () => {

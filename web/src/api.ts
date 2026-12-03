@@ -1,3 +1,6 @@
+import type { ModuleId } from './modules';
+import type { PaymentPresetId } from './paymentsApi';
+
 export type Channel = 'email' | 'sms' | 'whatsapp';
 
 export interface ProjectSettings {
@@ -16,6 +19,14 @@ export interface ProjectSettings {
   productionDomains?: string[];
   /** Origins of the app under test (e.g. "http://localhost:3183"); the browser extension finds the project by them. */
   appOrigins?: string[];
+  /** Feature areas this project uses (see modules.ts). Absent = everything on; PATCH null to go back to everything. */
+  modules?: ProjectModules | null;
+}
+
+/** settings.modules: a curated module list; `gateways` absent = every payment gateway. */
+export interface ProjectModules {
+  on: ModuleId[];
+  gateways?: PaymentPresetId[];
 }
 
 export type LintSeverity = 'error' | 'warn' | 'info';

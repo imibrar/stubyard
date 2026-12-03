@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { api } from '../api';
 import { useGate } from '../auth';
 import { useFetch, useHubEvents } from '../hooks';
+import { useModules } from '../modules';
 import { payBase, type CheckoutConfig, type CheckoutMode, type Fidelity, type PaymentInstance, type PaymentReference } from '../paymentsApi';
 import { Icon } from './people';
 import { Badge, Empty, ErrorBox, useToast } from './ui';
@@ -37,6 +38,9 @@ export function CheckoutExperience({ slug }: { slug: string }) {
     if (e.type === 'payments.changed' || e.type === 'project.reset') void list.reload();
   });
   const modes = (ref.data?.presets ?? []).flatMap((p) => (p.experiences ?? []).map((m) => ({ ...m, providerName: p.name })));
+  // The coverage table lists only the gateways this project's modules show; existing instances keep all their modes.
+  const { gatewayOn } = useModules();
+  const coverage = modes.filter((m) => gatewayOn(m.preset));
   return (
     <div className="pay-cx">
       <p className="small muted">
@@ -49,11 +53,11 @@ export function CheckoutExperience({ slug }: { slug: string }) {
           <InstanceCard key={inst.id} slug={slug} inst={inst} modes={modes.filter((m) => m.preset === inst.preset)} onSaved={() => void list.reload()} />
         ))}
       </div>
-      {modes.length > 0 && (
+      {coverage.length > 0 && (
         <details className="card pay-cx-coverage">
           <summary className="card-head">
             <h3>Coverage: providers and integration modes</h3>
-            <span className="small faint">{modes.length} modes</span>
+            <span className="small faint">{coverage.length} modes</span>
           </summary>
           <p className="small muted card-pad">"API" says how closely the requests, responses and webhooks match the provider's documentation; "Screens" how closely the page matches the provider's real screens. Verified: taken from the official docs; partly: documented flow, look assembled from general knowledge; assumed: no public source yet. Both are tracked separately: a page can follow the documented flow before its look is checked against real screenshots.</p>
           <div className="table-wrap">
@@ -70,7 +74,7 @@ export function CheckoutExperience({ slug }: { slug: string }) {
                 </tr>
               </thead>
               <tbody>
-                {modes.map((m) => (
+                {coverage.map((m) => (
                   <tr key={`${m.preset}:${m.mode}`}>
                     <td>{m.providerName}</td>
                     <td>{m.label}</td>

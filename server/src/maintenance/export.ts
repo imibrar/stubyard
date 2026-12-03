@@ -2,6 +2,7 @@ import type { Hub } from '../hub.js';
 import type { Project, ProjectSettings } from '../repos/projects.js';
 import type { RuleInput, RuleOwner } from '../repos/rules.js';
 import { HttpError } from '../util.js';
+import { normalizeModules } from '../projects/modules.js';
 import { LEGACY_NAME } from '../legacy.js';
 import { WaTemplateRepo } from '../messages/wa-templates.js';
 import { SpecRepo, type SpecInput } from '../contracts/repo.js';
@@ -453,6 +454,13 @@ export function importProject(hub: Hub, input: unknown, opts: ImportOptions = {}
   if (file.format !== EXPORT_FORMAT && file.format !== `${LEGACY_NAME}-project`) throw new HttpError(400, `Not a stubyard project export (expected "format": "${EXPORT_FORMAT}")`);
   if (typeof file.version !== 'number' || file.version > EXPORT_VERSION) throw new HttpError(400, `Unsupported export version ${file.version}; this stubyard reads up to ${EXPORT_VERSION}`);
   const meta = (file.project ?? {}) as Partial<ProjectExport['project']>;
+  if (meta.settings && typeof meta.settings === 'object' && 'modules' in meta.settings) {
+    // A file from a newer release may name modules / gateways this one does not know: drop them, do not fail the import.
+    const modules = normalizeModules(meta.settings.modules, { lenient: true });
+    meta.settings = { ...meta.settings };
+    if (modules) meta.settings.modules = modules;
+    else delete meta.settings.modules;
+  }
   const mode: 'create' | 'replace' = opts.mode === 'replace' ? 'replace' : 'create';
   const slug = (opts.slug ?? meta.slug ?? '').trim().toLowerCase();
   if (!slug) throw new HttpError(400, 'No project slug: pass "slug" or use a file that has project.slug');
