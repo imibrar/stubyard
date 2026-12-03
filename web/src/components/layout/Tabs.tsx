@@ -84,7 +84,12 @@ function Strip<T extends string>({ items, value, onChange, label, className, var
     };
     // Measure with every tab rendered.
     setHidden(0);
+    // Re-measure only when the width changes: hiding tabs changes the strip's height (it stops wrapping), which
+    // resizes the parent; reacting to that would show every tab again, wrap, hide, and loop every frame (flicker).
+    let lastWidth = box.clientWidth;
     const ro = new ResizeObserver(() => {
+      if (box.clientWidth === lastWidth) return;
+      lastWidth = box.clientWidth;
       setHidden(0);
       requestAnimationFrame(fit);
     });
