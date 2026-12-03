@@ -7,10 +7,10 @@
  * Old tab ids keep working: each TabDef can list aliases that resolve to it (see resolveTab).
  */
 import { useMemo } from 'react';
-import type { Overview } from './api';
+import type { Overview, Project } from './api';
 import { isTeamsAdmin, useAuth } from './auth';
 import type { IconName } from './components/people';
-import { isModuleOn, navItemOn, providerCategoryOn, useModules, type ModuleId } from './modules';
+import { anyMessagingOn, isModuleOn, navItemOn, providerCategoryOn, useModules, type ModuleId } from './modules';
 
 export interface TabDef {
   /** Canonical id, as written in ?tab= (or the path segment when `path` is set). */
@@ -68,9 +68,24 @@ export interface GlobalNavItem {
 const unreadOfUsers = (ov: Overview) => ov.users.reduce((n, u) => n + (u.inbox ? u.inbox.email.unread + u.inbox.sms.unread + u.inbox.whatsapp.unread : 0), 0);
 const unassignedUnread = (ov: Overview) => ov.unassigned.email.unread + ov.unassigned.sms.unread + ov.unassigned.whatsapp.unread;
 
+/** Per-category instance counts limited to the categories a project's modules show (null while not reported). */
+export const visibleCategoryCounts = (settings: Project['settings'], counts: Record<string, number> | undefined): Record<string, number> | null =>
+  counts ? Object.fromEntries(Object.entries(counts).filter(([k]) => providerCategoryOn(k, (id) => isModuleOn(settings, id)))) : null;
+
 /** Instances per Providers-page category, only the categories this project's modules show (null while not reported). */
-export const visibleProviderCounts = (ov: Overview): Record<string, number> | null =>
-  ov.providerCounts ? Object.fromEntries(Object.entries(ov.providerCounts).filter(([k]) => providerCategoryOn(k, (id) => isModuleOn(ov.project.settings, id)))) : null;
+export const visibleProviderCounts = (ov: Overview): Record<string, number> | null => visibleCategoryCounts(ov.project.settings, ov.providerCounts);
+
+/** The provider instances the user set up: the visible categories without 'llm' (the fake OpenAI + Anthropic are always there). */
+export const configuredProviderCounts = (settings: Project['settings'], counts: Record<string, number> | undefined): Record<string, number> | null => {
+  const c = visibleCategoryCounts(settings, counts);
+  return c ? Object.fromEntries(Object.entries(c).filter(([k]) => k !== 'llm')) : null;
+};
+
+/** Sum of configuredProviderCounts; null while not reported. */
+export const configuredProviderTotal = (settings: Project['settings'], counts: Record<string, number> | undefined): number | null => {
+  const c = configuredProviderCounts(settings, counts);
+  return c ? Object.values(c).reduce((a, b) => a + b, 0) : null;
+};
 
 /** stats.providers (email, SMS and WhatsApp instances) limited to the channels this project's modules show. */
 export const visibleChannelProviders = (ov: Overview): number =>
@@ -249,7 +264,7 @@ export const NAV_GROUPS: NavGroup[] = [
         keywords: 'providers instances email sms whatsapp login',
         tabs: PROVIDER_TABS,
         count: (ov) => {
-          const c = visibleProviderCounts(ov);
+          const c = configuredProviderCounts(ov.project.settings, ov.providerCounts);
           const n = c ? Object.values(c).reduce((a, b) => a + b, 0) : ov.providers.length;
           const title = c ? Object.entries(c).filter(([, v]) => v > 0).map(([k, v]) => `${k} ${v}`).join(' · ') : undefined;
           return { n, kind: 'hint', title };
@@ -325,8 +340,31 @@ export function useNavGroups(): NavGroup[] {
   const { all, isOn } = useModules();
   return useMemo(() => {
     const base = teams ? NAV_GROUPS : NAV_GROUPS_OPEN;
-    return all ? base : filterNavGroups(base, isOn);
+    if (all) return base;
+    const groups = filterNavGroups(base, isOn);
+    // Without a messaging module the first group only holds Overview and Users: not an inbox.
+    return anyMessagingOn(isOn) ? groups : groups.map((g) => (g.id === 'inbox' ? { ...g, label: 'Home' } : g));
   }, [teams, all, isOn]);
+}
+
+/** Up to this many project nav items show as one flat row (no group level); more keep the two-level nav. */
+export const FLAT_NAV_MAX = 10;
+
+export interface NavLayout {
+  /** True when every visible item fits in one row: no group tabs, one row of items. */
+  flat: boolean;
+  groups: NavGroup[];
+  /** Every visible item, in nav order. */
+  items: NavItem[];
+}
+
+/** The project nav after module and sign-in filtering, and whether it renders flat (see FLAT_NAV_MAX). */
+export function useNavLayout(): NavLayout {
+  const groups = useNavGroups();
+  return useMemo(() => {
+    const items = groups.flatMap((g) => g.items);
+    return { flat: items.length <= FLAT_NAV_MAX, groups, items };
+  }, [groups]);
 }
 const NAV_GROUPS_OPEN: NavGroup[] = NAV_GROUPS.map((g) => ({ ...g, items: g.items.filter((i) => !i.teamsOnly) }));
 

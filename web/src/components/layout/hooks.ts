@@ -25,17 +25,21 @@ const FOCUSABLE = 'a[href], button:not([disabled]), input:not([disabled]):not([t
 
 /**
  * Dialog focus handling: moves focus into `ref` when it opens (unless something inside already has it, e.g. autoFocus),
- * keeps Tab / Shift+Tab inside, and gives focus back to the element that had it when the dialog closes.
+ * keeps Tab / Shift+Tab inside, and gives focus back to the element that had it when the dialog closes. When one dialog
+ * closes as another opens (palette → drawer), the new one keeps focus and inherits the element to give it back to.
  */
-const trapStack: object[] = [];
+const trapStack: { ref: RefObject<HTMLElement | null> }[] = [];
+/** The element a just-closed dialog gives focus back to, until its restore runs. */
+let handoff: HTMLElement | null = null;
 
 export function useFocusTrap(ref: RefObject<HTMLElement | null>, active = true) {
   const restore = useRef<HTMLElement | null>(null);
   useEffect(() => {
     if (!active) return;
-    const token = {};
+    const token = { ref };
     trapStack.push(token);
-    restore.current = document.activeElement as HTMLElement | null;
+    const was = document.activeElement as HTMLElement | null;
+    restore.current = (!was || was === document.body) && handoff ? handoff : was;
     const el = ref.current;
     if (el && !el.contains(document.activeElement)) {
       const first = el.querySelector<HTMLElement>('[autofocus], [data-autofocus]') ?? el.querySelector<HTMLElement>(FOCUSABLE);
@@ -62,7 +66,13 @@ export function useFocusTrap(ref: RefObject<HTMLElement | null>, active = true) 
       const i = trapStack.indexOf(token);
       if (i >= 0) trapStack.splice(i, 1);
       const r = restore.current;
-      if (r && document.contains(r)) setTimeout(() => r.focus({ preventScroll: true }), 0);
+      handoff = r;
+      setTimeout(() => {
+        if (handoff === r) handoff = null;
+        // Another open dialog already holds focus (it opened as this one closed): leave it there.
+        if (trapStack.some((t) => t.ref.current?.contains(document.activeElement))) return;
+        if (r && document.contains(r)) r.focus({ preventScroll: true });
+      }, 0);
     };
   }, [ref, active]);
 }

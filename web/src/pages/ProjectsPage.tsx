@@ -1,8 +1,10 @@
 import { useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { api, type Project, type ProjectModules } from '../api';
-import { ModulePicker, moduleChips, modulesOn, modulesSummary, SmsHint } from '../components/ModulePicker';
-import { MODULE_IDS } from '../modules';
+import { matchPreset, ModulePicker, moduleChips, modulesOn, modulesSummary, SmsHint } from '../components/ModulePicker';
+import { ModulesDrawer, PencilIcon } from '../components/ModulesEditor';
+import { MODULE_IDS, MODULE_PRESETS } from '../modules';
+import { configuredProviderTotal } from '../nav';
 import { DEFAULT_ROLES, Icon, RoleCountsEditor, type RoleCount } from '../components/people';
 import { Empty, ErrorBox, Modal, timeAgo } from '../components/ui';
 import { useProjects } from '../context';
@@ -18,7 +20,9 @@ export const DEFAULT_ROLE_COUNTS: RoleCount[] = [
 export default function ProjectsPage() {
   const { projects, reload, error } = useProjects();
   const [creating, setCreating] = useState(false);
-  const canCreate = useCan()('instance.admin');
+  const [editing, setEditing] = useState<Project | null>(null);
+  const can = useCan();
+  const canCreate = can('instance.admin');
   const teams = useAuth().mode === 'teams';
   return (
     <>
@@ -53,41 +57,49 @@ export default function ProjectsPage() {
       {projects && projects.length > 0 && (
         <div className="project-grid">
           {projects.map((p) => (
-            <Link key={p.id} to={`/p/${p.slug}`} className="card project-card">
-              <div className="project-card-head">
-                <span className="project-mark" aria-hidden>
-                  {p.name.slice(0, 1).toUpperCase()}
-                </span>
-                <div className="grow">
-                  <h2 className="ellipsis">{p.name}</h2>
-                  <div className="row nowrap small">
-                    <code>{p.slug}</code>
-                    <span className="faint ellipsis">updated {timeAgo(p.updatedAt)}</span>
-                  </div>
-                </div>
-                {!!p.stats?.unread && (
-                  <span className="badge accent" title={`${p.stats.unread} unread messages`}>
-                    {p.stats.unread} unread
+            <div key={p.id} className="project-card-wrap">
+              <Link to={`/p/${p.slug}`} className="card project-card">
+                <div className="project-card-head">
+                  <span className="project-mark" aria-hidden>
+                    {p.name.slice(0, 1).toUpperCase()}
                   </span>
-                )}
-              </div>
-              <p className="project-desc">{p.description || <span className="faint">No description</span>}</p>
-              {p.settings?.modules && <ProjectModuleChips modules={p.settings.modules} />}
-              <dl className="project-stats">
-                <div>
-                  <dt>Users</dt>
-                  <dd>{p.stats?.users ?? 0}</dd>
+                  <div className="grow">
+                    <h2 className="ellipsis">{p.name}</h2>
+                    <div className="row nowrap small">
+                      <code>{p.slug}</code>
+                      <span className="faint ellipsis">updated {timeAgo(p.updatedAt)}</span>
+                    </div>
+                  </div>
+                  {!!p.stats?.unread && (
+                    <span className="badge accent" title={`${p.stats.unread} unread messages`}>
+                      {p.stats.unread} unread
+                    </span>
+                  )}
                 </div>
-                <div>
-                  <dt>Providers</dt>
-                  <dd>{p.stats?.providers ?? 0}</dd>
-                </div>
-                <div>
-                  <dt>Messages</dt>
-                  <dd>{p.stats?.messages ?? 0}</dd>
-                </div>
-              </dl>
-            </Link>
+                <p className="project-desc">{p.description || <span className="faint">No description</span>}</p>
+                {p.settings?.modules && <ProjectModuleChips modules={p.settings.modules} />}
+                <dl className="project-stats">
+                  <div>
+                    <dt>Users</dt>
+                    <dd>{p.stats?.users ?? 0}</dd>
+                  </div>
+                  <div>
+                    <dt>Providers</dt>
+                    {/* Same rule as the project home: visible categories, the always-on LLM APIs left out. */}
+                    <dd>{configuredProviderTotal(p.settings, p.providerCounts) ?? p.stats?.providers ?? 0}</dd>
+                  </div>
+                  <div>
+                    <dt>Messages</dt>
+                    <dd>{p.stats?.messages ?? 0}</dd>
+                  </div>
+                </dl>
+              </Link>
+              {can('project.settings', p.slug) && (
+                <button type="button" className="btn sm ghost project-card-edit" onClick={() => setEditing(p)} title="Edit modules…" aria-label={`Edit modules of ${p.name}`} aria-haspopup="dialog">
+                  <PencilIcon />
+                </button>
+              )}
+            </div>
           ))}
           {canCreate && (
             <button type="button" className="project-card project-new" onClick={() => setCreating(true)}>
@@ -101,6 +113,7 @@ export default function ProjectsPage() {
         </div>
       )}
       {creating && <NewProjectModal onClose={() => setCreating(false)} onCreated={reload} />}
+      {editing && <ModulesDrawer project={editing} onClose={() => setEditing(null)} />}
     </>
   );
 }
@@ -137,7 +150,12 @@ function NewProjectModal({ onClose, onCreated }: { onClose: () => void; onCreate
   const [generate, setGenerate] = useState(true);
   const [roles, setRoles] = useState<RoleCount[]>(DEFAULT_ROLE_COUNTS);
   // null = Everything (the default; nothing is sent).
-  const [modules, setModules] = useState<ProjectModules | null>({ on: ['email', 'twofa'] }); // new projects start small: Email + 2FA
+  const [modules, setModulesRaw] = useState<ProjectModules | null>({ on: ['email', 'twofa'] }); // new projects start small: Email + 2FA
+  // The SMS hint waits until the user changes the default selection.
+  const [touched, setTouched] = useState(false);
+  const setModules = (v: ProjectModules | null) => (setModulesRaw(v), setTouched(true));
+  const presetId = matchPreset(modules);
+  const presetName = MODULE_PRESETS.find((p) => p.id === presetId)?.label ?? 'Custom';
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const autoSlug = name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
@@ -180,7 +198,7 @@ function NewProjectModal({ onClose, onCreated }: { onClose: () => void; onCreate
             {step === 2 && (
               <>
                 <strong>{modulesSummary(modules)}</strong>
-                <SmsHint value={modules} />
+                {touched && <SmsHint value={modules} />}
               </>
             )}
           </div>
@@ -191,11 +209,6 @@ function NewProjectModal({ onClose, onCreated }: { onClose: () => void; onCreate
           ) : (
             <button className="btn" onClick={() => setStep(1)}>
               Back
-            </button>
-          )}
-          {step === 1 && (
-            <button className="btn" onClick={() => setStep(2)}>
-              Next: modules
             </button>
           )}
           <button className="btn primary" disabled={!canCreate} onClick={submit} title={!name.trim() ? 'Give the project a name first' : undefined}>
@@ -235,10 +248,10 @@ function NewProjectModal({ onClose, onCreated }: { onClose: () => void; onCreate
             <div className="np-modules-line">
               <Icon name="sliders" size={14} />
               <span className="grow">
-                Modules: <strong>{modulesSummary(modules)}</strong>
+                Modules: <strong>{presetName}</strong> · {modulesOn(modules).size} of {MODULE_IDS.length}
               </span>
-              <button type="button" className="btn xs" onClick={() => setStep(2)}>
-                Choose modules · {modules ? `${modulesOn(modules).size} of ${MODULE_IDS.length}` : `all ${MODULE_IDS.length}`} selected
+              <button type="button" className="btn xs" onClick={() => setStep(2)} aria-label={`Change modules (${presetName})`}>
+                Change
               </button>
             </div>
             <button type="submit" hidden />

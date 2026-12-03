@@ -4,8 +4,9 @@ import type { Message } from '../api';
 import { useProjectMaybe, useProjects, type ProjectState } from '../context';
 import { BottomBar, SubNav, TopNav } from './shell/CanvasNav';
 import { useHubEvents } from '../hooks';
-import { findNavItem, projectPath, pushRecent, useGlobalNav, useNavGroups, type NavItem } from '../nav';
+import { findNavItem, projectPath, pushRecent, useGlobalNav, useNavGroups, useNavLayout, type NavItem } from '../nav';
 import { CommandPalette } from './CommandPalette';
+import { ModulesDrawer } from './ModulesEditor';
 import { AppShell } from './layout/AppShell';
 import { Icon } from './people';
 import { useShellPrefs } from './StatusMenu';
@@ -34,10 +35,12 @@ export function Shell({ children }: { children: ReactNode }) {
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [sidebarOpen, setSidebarOpen] = useState(false);
+  const [modulesOpen, setModulesOpen] = useState(false);
   const prefs = useShellPrefs();
   const toast = useToast();
 
   useEffect(() => setSidebarOpen(false), [location.pathname, location.search]);
+  useEffect(() => setModulesOpen(false), [project?.slug]);
   // Off-canvas sidebar (mobile): Escape closes it.
   useEffect(() => {
     if (!sidebarOpen) return;
@@ -63,6 +66,8 @@ export function Shell({ children }: { children: ReactNode }) {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+        // Another dialog (drawer, modal) is open: the palette does not open over it; Ctrl+K still closes the palette.
+        if (!paletteOpen && document.querySelector('[aria-modal="true"]')) return;
         e.preventDefault();
         setPaletteOpen((o) => !o);
         return;
@@ -114,7 +119,7 @@ export function Shell({ children }: { children: ReactNode }) {
   return (
     <AppShell
       className="canvas"
-      header={<TopNav prefs={prefs} onSearch={() => setPaletteOpen(true)} menuOpen={sidebarOpen} onMenu={() => setSidebarOpen(!sidebarOpen)} />}
+      header={<TopNav prefs={prefs} onSearch={() => setPaletteOpen(true)} menuOpen={sidebarOpen} onMenu={() => setSidebarOpen(!sidebarOpen)} onEditModules={() => setModulesOpen(true)} />}
       nav={
         <>
           <SubNav pinned={pinned} />
@@ -134,8 +139,9 @@ export function Shell({ children }: { children: ReactNode }) {
       }
       overlays={
         <>
-          <BottomBar />
-          {paletteOpen && <CommandPalette onClose={() => setPaletteOpen(false)} prefs={prefs} onShortcuts={() => setShortcutsOpen(true)} />}
+          <BottomBar onMenu={() => setSidebarOpen(true)} menuOpen={sidebarOpen} />
+          {paletteOpen && <CommandPalette onClose={() => setPaletteOpen(false)} prefs={prefs} onShortcuts={() => setShortcutsOpen(true)} onEditModules={project ? () => setModulesOpen(true) : undefined} />}
+          {modulesOpen && project && <ModulesDrawer project={project.overview.project} onClose={() => setModulesOpen(false)} />}
           {shortcutsOpen && <ShortcutsDialog onClose={() => setShortcutsOpen(false)} />}
         </>
       }
@@ -186,13 +192,14 @@ function GlobalSidebar() {
   );
 }
 
-/** 0.14 look: project home, pinned users, user list, then the sections grouped as in nav.ts. */
+/** 0.14 look: project home, pinned users, user list, then the sections grouped as in nav.ts (one unlabelled list when the nav is flat). */
 function ProjectSidebar({ project, pinned }: { project: ProjectState; pinned: ProjectState['overview']['users'] }) {
   const { slug, overview } = project;
   const location = useLocation();
   const rel = location.pathname.replace(new RegExp(`^/p/${slug}/?`), '');
   const activeId = findNavItem(rel)?.item.id;
-  const groups = useNavGroups();
+  const { flat, groups: navGroups } = useNavLayout();
+  const groups = flat ? [{ ...navGroups[0], id: 'inbox' as const, label: '', items: navGroups.flatMap((g) => g.items) }] : navGroups;
   // Hidden when no messaging module is on.
   const unassigned = groups.find((g) => g.id === 'inbox')?.items.find((i) => i.id === 'unassigned');
   return (
@@ -210,8 +217,8 @@ function ProjectSidebar({ project, pinned }: { project: ProjectState; pinned: Pr
         const items = g.items.filter((i) => !['overview', 'users', 'unassigned'].includes(i.id));
         if (!items.length) return null;
         return (
-          <div key={g.id} className="nav-group" role="group" aria-label={g.label}>
-            <div className="nav-label">{g.label}</div>
+          <div key={g.id} className="nav-group" role="group" aria-label={g.label || 'Pages'}>
+            {g.label && <div className="nav-label">{g.label}</div>}
             {items.map((i) => (
               <NavLink key={i.id} to={projectPath(slug, i.path)} className={() => `nav-link ${activeId === i.id ? 'active' : ''}`} aria-current={activeId === i.id ? 'page' : undefined}>
                 <Icon name={i.icon} />

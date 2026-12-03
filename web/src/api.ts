@@ -47,6 +47,8 @@ export interface Project {
   createdAt: string;
   updatedAt: string;
   stats?: { users: number; messages: number; unread: number; logs: number; providers: number };
+  /** GET /api/projects only: instances per Providers-page category, as on the overview. */
+  providerCounts?: Record<string, number>;
 }
 
 export type InboxCounts = Record<Channel, { unread: number; total: number }>;
@@ -295,7 +297,7 @@ export interface Overview {
   users: TestUser[];
   unassigned: InboxCounts;
   providers: ProviderInstance[];
-  /** Instances per Providers-page tab (email, sms, whatsapp, login, payments, llm, push). */
+  /** Instances per Providers-page tab (email, sms, whatsapp, login, payments, llm, push, einvoice, nafath). */
   providerCounts?: Record<string, number>;
   authenticators: Authenticator[];
   stats: NonNullable<Project['stats']>;

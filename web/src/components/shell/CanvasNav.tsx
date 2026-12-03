@@ -1,17 +1,22 @@
 import { useLocation, NavLink, Link, useNavigate } from 'react-router-dom';
 import type { ReactNode } from 'react';
 import { useProjectMaybe, useProjects, type ProjectState } from '../../context';
-import { findNavItem, NAV_GROUPS, projectPath, useGlobalNav, useNavGroups, type NavGroup, type NavItem } from '../../nav';
+import { findNavItem, NAV_GROUPS, projectPath, useGlobalNav, useNavLayout, type NavGroup, type NavItem } from '../../nav';
 import { Avatar, Icon, Menu, type IconName } from '../people';
 import { StatusMenu, densityLabel, type ShellPrefs } from '../StatusMenu';
 import { unreadOf, UserSwitcher } from '../UserSwitcher';
 import type { TestUser } from '../../api';
 import { isTeamsAdmin, signInMode, signOut, useAuth } from '../../auth';
 import { ChangePasswordDialog } from '../AccountPassword';
+import { ModulesButton } from '../ModulesEditor';
 import { useState } from 'react';
 
-/** Icons of the five nav groups (top tabs and the phone bottom bar). */
+/** Icons of the five nav groups (top tabs and the phone bottom bar); Inbox shows as Home without messaging modules. */
 const GROUP_ICON: Record<NavGroup['id'], IconName> = { inbox: 'inbox', simulate: 'plug', automate: 'play', tools: 'terminal', project: 'settings' };
+const groupIcon = (g: NavGroup): IconName => (g.id === 'inbox' && g.label === 'Home' ? 'home' : GROUP_ICON[g.id]);
+
+/** Phones: a flat nav with more items than this shows the first BOTTOM_MAX - 1 plus "More" (the page sheet). */
+const BOTTOM_MAX = 5;
 
 /** Where the shell is: the project-relative path, the active nav item and its group. */
 export function useNavPosition() {
@@ -35,10 +40,13 @@ function CountPill({ item, overview }: { item: NavItem; overview: ProjectState['
   );
 }
 
-/** Top bar (56 px): brand, project pill, group tabs, search, status, notifications, theme, workspace menu. */
-export function TopNav({ prefs, onSearch, onMenu, menuOpen }: { prefs: ShellPrefs; onSearch: () => void; onMenu: () => void; menuOpen: boolean }) {
+/**
+ * Top bar (56 px): brand, project pill, modules button, group tabs (none when the nav is flat), search, status,
+ * notifications, theme, workspace menu.
+ */
+export function TopNav({ prefs, onSearch, onMenu, menuOpen, onEditModules }: { prefs: ShellPrefs; onSearch: () => void; onMenu: () => void; menuOpen: boolean; onEditModules?: () => void }) {
   const { group, project } = useNavPosition();
-  const groups = useNavGroups();
+  const { flat, groups } = useNavLayout();
   const mac = typeof navigator !== 'undefined' && /Mac/.test(navigator.platform);
   return (
     <header className="topbar canvas-top">
@@ -52,7 +60,8 @@ export function TopNav({ prefs, onSearch, onMenu, menuOpen }: { prefs: ShellPref
         </span>
       </NavLink>
       <ProjectPill />
-      {project ? (
+      {project && onEditModules && <ModulesButton modules={project.overview.project.settings.modules} onClick={onEditModules} />}
+      {project && !flat ? (
         <nav className="group-tabs" aria-label="Sections">
           {groups.map((g) => (
             <Link key={g.id} to={groupHref(project.slug, g)} className={`group-tab ${group?.id === g.id ? 'active' : ''}`} aria-current={group?.id === g.id ? 'true' : undefined}>
@@ -191,19 +200,23 @@ function WorkspaceMenu({ prefs }: { prefs: ShellPrefs }) {
   );
 }
 
-/** Sub-navigation (44 px): the active group's items as pills; Inbox adds the Users dropdown and pinned avatars. */
+/**
+ * Sub-navigation (44 px): the active group's items as pills, or every item when the nav is flat; Inbox (and the flat
+ * row) adds the Users dropdown and pinned avatars.
+ */
 export function SubNav({ pinned }: { pinned: TestUser[] }) {
   const { project, group: rawGroup, item } = useNavPosition();
-  const groups = useNavGroups();
+  const { flat, groups, items: allItems } = useNavLayout();
   if (!project || !rawGroup) return <GlobalSubNav />;
   // A group hidden by the project's modules (direct URL to a turned-off section) shows no pills.
   const group = groups.find((g) => g.id === rawGroup.id) ?? { ...rawGroup, items: [] };
+  const items = flat ? allItems : group.items;
   const { slug, overview } = project;
   return (
     <div className="subnav">
       <div className="subnav-inner">
-        <nav className="subnav-pills" aria-label={`${group.label} pages`}>
-          {group.items.map((i) => (
+        <nav className="subnav-pills" aria-label={flat ? 'Project pages' : `${group.label} pages`}>
+          {items.map((i) => (
             <NavLink key={i.id} to={projectPath(slug, i.path)} end={i.end} className={() => `subnav-pill ${item?.id === i.id ? 'active' : ''}`} aria-current={item?.id === i.id ? 'page' : undefined}>
               <Icon name={i.icon} size={15} />
               <span className="label">{i.label}</span>
@@ -211,7 +224,7 @@ export function SubNav({ pinned }: { pinned: TestUser[] }) {
             </NavLink>
           ))}
         </nav>
-        {group.id === 'inbox' && (
+        {(flat || group.id === 'inbox') && (
           <div className="subnav-users">
             <UsersDropdown project={project} pinned={pinned} />
             {pinned.length > 0 && (
@@ -283,16 +296,25 @@ function GlobalSubNav() {
   );
 }
 
-/** Phones (< 768 px): the five groups as a bottom tab bar. */
-export function BottomBar() {
-  const { project, group } = useNavPosition();
+/** Phones (< 768 px): the groups as a bottom tab bar; a flat nav shows its items instead ("More" opens the page sheet). */
+export function BottomBar({ onMenu, menuOpen = false }: { onMenu?: () => void; menuOpen?: boolean }) {
+  const { project, group, item } = useNavPosition();
   const location = useLocation();
   const GLOBAL_NAV = useGlobalNav();
-  const groups = useNavGroups();
+  const { flat, groups, items: navItems } = useNavLayout();
   let items: { id: string; label: string; to: string; icon: IconName; active: boolean; badge?: ReactNode }[];
-  if (project) {
+  let more = false;
+  let moreActive = false;
+  if (project && flat) {
     const unread = project.overview.users.reduce((n, u) => n + unreadOf(u), 0);
-    items = groups.map((g) => ({ id: g.id, label: g.label, to: groupHref(project.slug, g), icon: GROUP_ICON[g.id], active: group?.id === g.id, badge: g.id === 'inbox' && unread > 0 ? <span className="count">{unread}</span> : null }));
+    more = !!onMenu && navItems.length > BOTTOM_MAX;
+    const shown = more ? navItems.slice(0, BOTTOM_MAX - 1) : navItems;
+    // The current page is behind "More": highlight it instead.
+    moreActive = more && !!item && !shown.some((i) => i.id === item.id);
+    items = shown.map((i) => ({ id: i.id, label: i.label, to: projectPath(project.slug, i.path), icon: i.icon, active: item?.id === i.id, badge: i.id === 'users' && unread > 0 ? <span className="count">{unread}</span> : null }));
+  } else if (project) {
+    const unread = project.overview.users.reduce((n, u) => n + unreadOf(u), 0);
+    items = groups.map((g) => ({ id: g.id, label: g.label, to: groupHref(project.slug, g), icon: groupIcon(g), active: group?.id === g.id, badge: g.id === 'inbox' && unread > 0 ? <span className="count">{unread}</span> : null }));
   } else {
     items = GLOBAL_NAV.filter((g) => !g.external).map((g) => ({ id: g.id, label: g.id === 'global-traffic' ? 'Traffic' : g.id === 'projects' ? 'Projects' : g.label.replace(' setup', ''), to: g.path, icon: g.icon, active: g.path === '/' ? location.pathname === '/' : location.pathname.startsWith(g.path) }));
   }
@@ -307,6 +329,22 @@ export function BottomBar() {
           <span className="bottom-label">{i.label}</span>
         </Link>
       ))}
+      {more && (
+        <button
+          type="button"
+          className={`bottom-item bottom-more ${moreActive ? 'active' : ''}`}
+          onClick={onMenu}
+          aria-label="More pages"
+          aria-expanded={menuOpen}
+          aria-controls="sidebar"
+          aria-current={moreActive ? 'true' : undefined}
+        >
+          <span className="bottom-icon">
+            <Icon name="more" size={20} />
+          </span>
+          <span className="bottom-label">More</span>
+        </button>
+      )}
     </nav>
   );
 }

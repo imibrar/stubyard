@@ -5,6 +5,7 @@ import { useGate } from '../auth';
 import { DEFAULT_ROLES, Icon, Menu, RoleCountsEditor, knownRoles, type RoleCount } from './people';
 import { ErrorBox, Modal, useCopy, useToast } from './ui';
 import { generateNationalId, nationalIdLabel, nationalIdProblem } from './NafathCard';
+import { useModules } from '../modules';
 import '../styles/cleanup.css';
 import '../styles/nafath.css';
 
@@ -129,6 +130,10 @@ export function CopyLoginMenu({ user, compact }: { user: TestUser; compact?: boo
 export function UserModal({ user, onClose }: { user: TestUser | null; onClose: () => void }) {
   const { slug, overview, reload } = useProject();
   const roles = knownRoles(overview.users, overview.project.settings.roles);
+  // Phone fields only for the channels the project's modules show; hidden values stay in the form and are saved as they were.
+  const { isOn } = useModules();
+  const smsOn = isOn('sms');
+  const waOn = isOn('whatsapp');
   const [form, setForm] = useState({
     name: user?.name ?? '',
     role: user?.role ?? roles.find((r) => r !== 'admin') ?? 'customer',
@@ -222,16 +227,22 @@ export function UserModal({ user, onClose }: { user: TestUser | null; onClose: (
             <input value={form.password} onChange={set('password')} placeholder={overview.project.settings.defaultPassword || 'Password123!'} />
           </label>
         </div>
-        <div className="form form-2">
-          <label className="field">
-            Phone (SMS)
-            <input value={form.phone} onChange={set('phone')} placeholder="+923001234567" />
-          </label>
-          <label className="field">
-            WhatsApp <span className="hint">Defaults to the phone number</span>
-            <input value={form.whatsapp} onChange={set('whatsapp')} placeholder={form.phone || '+923001234567'} />
-          </label>
-        </div>
+        {(smsOn || waOn) && (
+          <div className="form form-2">
+            {smsOn && (
+              <label className="field">
+                Phone (SMS)
+                <input value={form.phone} onChange={set('phone')} placeholder="+923001234567" />
+              </label>
+            )}
+            {waOn && (
+              <label className="field">
+                WhatsApp {smsOn && <span className="hint">Defaults to the phone number</span>}
+                <input value={form.whatsapp} onChange={set('whatsapp')} placeholder={form.phone || '+923001234567'} />
+              </label>
+            )}
+          </div>
+        )}
         <div className="field">
           <label htmlFor="user-national-id">
             {form.nationalId.trim() ? nationalIdLabel(form.nationalId.trim()) : 'National ID / Iqama'} <span className="hint">For fake Nafath: 10 digits, 1… citizen, 2… resident</span>

@@ -90,6 +90,10 @@ describe('fake Nafath (HTTP)', () => {
     expect(p.body).toMatchObject({ name: 'Temp', config: { ttlSeconds: 60 } });
     expect((await api('DELETE', `/api/projects/ksa/nafath/instances/${tmp.body.slug}`)).status).toBe(204);
     expect((await api('GET', '/api/projects/ksa/nafath/instances/tmp')).status).toBe(404);
+    // The project home and the projects list count Nafath instances per category.
+    expect((await api('GET', '/api/projects/ksa/overview')).body.providerCounts).toMatchObject({ nafath: 1, llm: 2 });
+    const listed = (await api('GET', '/api/projects')).body.find((x: any) => x.slug === 'ksa');
+    expect(listed.providerCounts).toMatchObject({ nafath: 1, email: 1 });
   });
 
   it('request → WAITING → choose the right number → COMPLETED; info and a token that verifies against the JWK set', async () => {

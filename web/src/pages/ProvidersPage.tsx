@@ -198,7 +198,7 @@ export default function ProvidersPage() {
   return (
     <Page
       title="Providers"
-      description="Simulated provider accounts your app sends through. Add one instance per real account (primary, fallback, marketing…): each has its own URL, settings and failure rules."
+      description="Fake provider accounts your app talks to. Add one instance per real account (primary, fallback, marketing…): each has its own URL, settings and test behaviour."
       descriptionKey="Providers"
       actions={
         categories.length > 0 && (
@@ -208,32 +208,35 @@ export default function ProvidersPage() {
         )
       }
     >
-      <Tabs
-        as="nav"
-        className="prov-tabs"
-        label="Provider categories"
-        value={current?.id ?? ''}
-        items={categories.map((c) => {
-          const { n, problems } = statuses.get(c.id)!;
-          return {
-            id: c.id,
-            to: providersPath(slug, c.id),
-            text: c.label,
-            title: problems.length ? problems.join(' · ') : `${c.label}: ${c.sub}`,
-            icon: c.icon(14),
-            label: c.label,
-            count: n ?? undefined,
-            zero: true,
-            extra: (
-              <>
-                <span className="tab-sub">{c.sub}</span>
-                {n === null && <span className="tab-n zero">…</span>}
-                {problems.length > 0 && <span className="tab-dot" aria-label={`${problems.length} problem${problems.length > 1 ? 's' : ''}`} />}
-              </>
-            ),
-          };
-        })}
-      />
+      {/* One visible category: the strip would only repeat the page; the header and the category panel say enough. */}
+      {categories.length > 1 && (
+        <Tabs
+          as="nav"
+          className="prov-tabs"
+          label="Provider categories"
+          value={current?.id ?? ''}
+          items={categories.map((c) => {
+            const { n, problems } = statuses.get(c.id)!;
+            return {
+              id: c.id,
+              to: providersPath(slug, c.id),
+              text: c.label,
+              title: problems.length ? problems.join(' · ') : `${c.label}: ${c.sub}`,
+              icon: c.icon(14),
+              label: c.label,
+              count: n ?? undefined,
+              zero: true,
+              extra: (
+                <>
+                  <span className="tab-sub">{c.sub}</span>
+                  {n === null && <span className="tab-n zero">…</span>}
+                  {problems.length > 0 && <span className="tab-dot" aria-label={`${problems.length} problem${problems.length > 1 ? 's' : ''}`} />}
+                </>
+              ),
+            };
+          })}
+        />
+      )}
       <Routes>
         <Route index element={<FirstTab categories={categories} statuses={statuses} />} />
         <Route path=":category/:instance?" element={<CategoryView ctx={ctx} categories={categories} />} />

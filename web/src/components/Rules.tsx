@@ -3,7 +3,9 @@ import { useGate } from '../auth';
 import { api, type ProviderInstance, type Rule, type RuleChannel, type RulePreset } from '../api';
 import { useDebounced, useFetch, useHubEvents } from '../hooks';
 import { Icon } from './people';
-import { Badge, ErrorBox, useToast } from './ui';
+import { useModules } from '../modules';
+import { enabledChannels } from '../channelCopy';
+import { Badge, CHANNEL_LABEL, ErrorBox, useToast } from './ui';
 
 const ACTIONS: Record<string, { label: string; hint: string; scope: ('user' | 'instance')[]; email?: boolean; fields?: ('code' | 'delay' | 'rate')[] }> = {
   fail: { label: 'Fail', hint: 'Accepted, then a failed delivery report (email: bounce DSN)', scope: ['user', 'instance'], fields: ['code'] },
@@ -47,6 +49,8 @@ export function RulesPanel({ slug, scope, ownerRef, providers, title }: { slug: 
   const gr = gate('walkthroughs.run');
   const [adding, setAdding] = useState(false);
   const [channel, setChannel] = useState<RuleChannel>('all');
+  // Only the channels the project's modules show (the server still accepts any).
+  const channels = enabledChannels(useModules().isOn);
   const list = rules.data ?? [];
   const active = list.filter((r) => r.active).length;
 
@@ -84,9 +88,11 @@ export function RulesPanel({ slug, scope, ownerRef, providers, title }: { slug: 
           {scope === 'user' && (
             <select value={channel} onChange={(e) => setChannel(e.target.value as RuleChannel)} style={{ width: 'auto', padding: '2px 6px', fontSize: 12 }} aria-label="Channel for presets">
               <option value="all">all channels</option>
-              <option value="email">email</option>
-              <option value="sms">SMS</option>
-              <option value="whatsapp">WhatsApp</option>
+              {channels.map((c) => (
+                <option key={c} value={c}>
+                  {c === 'email' ? 'email' : CHANNEL_LABEL[c]}
+                </option>
+              ))}
             </select>
           )}
           {(presets.data ?? [])
@@ -138,6 +144,7 @@ export function RulesPanel({ slug, scope, ownerRef, providers, title }: { slug: 
 }
 
 function AddRule({ base, scope, providers, onDone }: { base: string; scope: 'user' | 'instance'; providers: ProviderInstance[]; onDone: () => void }) {
+  const channels = enabledChannels(useModules().isOn);
   const [f, setF] = useState({ action: 'fail', channel: 'all' as RuleChannel, errorCode: '', errorMessage: '', delayMs: '5000', failRate: '30', mode: 'always', count: '1', minutes: '10', after: '0', instance: '' });
   const [error, setError] = useState<string | null>(null);
   const meta = ACTIONS[f.action];
@@ -170,7 +177,7 @@ function AddRule({ base, scope, providers, onDone }: { base: string; scope: 'use
           Action
           <select value={f.action} onChange={set('action')}>
             {Object.entries(ACTIONS)
-              .filter(([, a]) => a.scope.includes(scope))
+              .filter(([, a]) => a.scope.includes(scope) && (!a.email || channels.includes('email')))
               .map(([k, a]) => (
                 <option key={k} value={k}>
                   {a.label}
@@ -184,9 +191,11 @@ function AddRule({ base, scope, providers, onDone }: { base: string; scope: 'use
             Channel
             <select value={f.channel} onChange={set('channel')}>
               <option value="all">All channels</option>
-              <option value="email">Email</option>
-              <option value="sms">SMS</option>
-              <option value="whatsapp">WhatsApp</option>
+              {channels.map((c) => (
+                <option key={c} value={c}>
+                  {CHANNEL_LABEL[c]}
+                </option>
+              ))}
             </select>
           </label>
         )}

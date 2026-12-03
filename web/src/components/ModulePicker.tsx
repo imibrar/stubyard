@@ -80,12 +80,15 @@ export function ModulePicker({
   value,
   onChange,
   stickySummary = true,
+  smsHint = true,
   footer,
 }: {
   value: ProjectModules | null;
   onChange: (v: ProjectModules | null) => void;
   /** Show the summary bar stuck to the bottom of the picker (off when the host shows modulesSummary itself). */
   stickySummary?: boolean;
+  /** Show the "SMS codes need SMS" hint in the summary bar (hosts pass false until the user changed something). */
+  smsHint?: boolean;
   /** Extra content on the right of the summary bar (e.g. a Save button). */
   footer?: ReactNode;
 }) {
@@ -193,7 +196,7 @@ export function ModulePicker({
             <strong role="status" aria-live="polite">
               {modulesSummary(value)}
             </strong>
-            <SmsHint value={value} onAdd={() => toggle('sms')} />
+            {smsHint && <SmsHint value={value} onAdd={() => toggle('sms')} />}
           </div>
           {footer && <div className="mp-summary-actions">{footer}</div>}
         </div>

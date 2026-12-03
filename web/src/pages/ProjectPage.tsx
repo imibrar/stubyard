@@ -36,6 +36,7 @@ import { ContentChecksCard } from '../components/Lint';
 import { PageHeader, SettingsLayout, useQueryTab, type Crumb, type PageHeaderProps } from '../components/layout';
 import { findNavItem, projectPath, SETTINGS_TABS } from '../nav';
 import { anyMessagingOn, setupSectionOn, useModules } from '../modules';
+import { channelNames, enabledChannels } from '../channelCopy';
 import { TimeOffsetsCard } from '../components/TimeOffsets';
 import { useAuth, useGate } from '../auth';
 import AuditLog from '../components/AuditLog';
@@ -153,8 +154,11 @@ export function Page({ title, description, actions, children, ...header }: { tit
 function SetupTab() {
   const { slug } = useProject();
   const guide = useFetch<SetupGuide>(`/api/projects/${slug}/setup`, [slug]);
+  // Name only the channels the modules show; with none, the guide is about the other fake services (login, storage…).
+  const channels = enabledChannels(useModules().isOn);
+  const description = channels.length ? `Copy-paste settings for your app's ${channelNames(channels)} providers.` : "Copy-paste settings for your app's fake services.";
   return (
-    <Page title="Connect your app" description="Copy-paste settings for your app's email, SMS and WhatsApp providers.">
+    <Page title="Connect your app" description={description}>
       <SetupBody slug={slug} guide={guide.data} error={guide.error} />
       <DoctorPanel slug={slug} />
     </Page>

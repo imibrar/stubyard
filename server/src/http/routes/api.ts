@@ -77,7 +77,7 @@ export async function registerApiRoutes(app: FastifyInstance, hub: Hub): Promise
     return hub.projects
       .list()
       .filter((p) => hub.access.sees(req.principal, p.slug))
-      .map((p) => ({ ...p, stats: projectStats(hub, p) }));
+      .map((p) => ({ ...p, stats: projectStats(hub, p), providerCounts: providerCounts(hub, p.id) }));
   });
 
   app.post('/api/projects', async (req, reply) => {
@@ -766,6 +766,7 @@ function providerCounts(hub: Hub, projectId: string): Record<string, number> {
     llm: 2,
     push: hub.push.listInstances(projectId).length,
     einvoice: hub.einvoice.listInstances(projectId).length,
+    nafath: hub.nafath.listInstances(projectId).length,
   };
 }
 
