@@ -15,9 +15,11 @@ import { useDebounced, useFetch, useHubEvents } from '../hooks';
 import { WaContentView, messageKind, replyOptions, verifyLabel, waOf } from '../components/WaContent';
 import { LintBadges, LintCounter, LintList } from '../components/Lint';
 import { UserPushBlock } from '../components/PushInbox';
+import { NafathCard, UserNafathBlock, nationalIdLabel } from '../components/NafathCard';
+import { useNafathInstances } from '../components/NafathProviders';
 import { Tabs } from '../components/layout';
-
-const CHANNELS: Channel[] = ['email', 'sms', 'whatsapp'];
+import { anyMessagingOn, useModules } from '../modules';
+import { enabledChannels, oneMessageOf } from '../channelCopy';
 
 /** metadata.autoReply of a message an auto-reply rule sent (server/src/autoreplies/service.ts). */
 function autoReplyOf(m: Message): { ruleId: string; ruleName?: string; fireId?: string; triggerMessageId?: string } | null {
@@ -58,8 +60,19 @@ export default function UserWorkspace({ unassigned }: { unassigned?: boolean }) 
       },
       { replace: true },
     );
-  // Messages / Scenario rules / Push: one at a time (?view=rules|push).
-  const view = (unassigned ? 'messages' : params.get('view') === 'rules' || params.get('view') === 'push' ? params.get('view') : 'messages') as 'messages' | 'rules' | 'push';
+  // Messages / Scenario rules / Push / Nafath: one at a time (?view=rules|push|nafath).
+  const viewParam = params.get('view');
+  const requestedView = (unassigned ? 'messages' : viewParam === 'rules' || viewParam === 'push' || viewParam === 'nafath' ? viewParam : 'messages') as 'messages' | 'rules' | 'push' | 'nafath';
+  const nafath = useNafathInstances(slug);
+  const { isOn } = useModules();
+  // Parts of hidden modules go: channels (email / SMS / WhatsApp), the Messages and Scenario rules tabs (both about
+  // email / SMS / WhatsApp delivery), the Push and Nafath tabs, the 2FA and Nafath cards.
+  const messagingOn = anyMessagingOn(isOn);
+  const channels = enabledChannels(isOn);
+  const hasNafath = isOn('nafath') && !!nafath.overview?.instances.length;
+  const tabIds = [...(messagingOn ? ['messages', 'rules'] : []), ...(isOn('push') ? ['push'] : []), ...(isOn('nafath') && (hasNafath || requestedView === 'nafath') ? ['nafath'] : [])];
+  // A tab hidden by the modules falls back to the first shown tab (derived, no redirect).
+  const view = (unassigned || tabIds.includes(requestedView) ? requestedView : tabIds[0]) as typeof requestedView;
   const setView = (v: string) =>
     setParams(
       (prev) => {
@@ -92,7 +105,7 @@ export default function UserWorkspace({ unassigned }: { unassigned?: boolean }) 
     if (e.type === 'message.created' || e.type === 'project.reset' || e.type === 'message.updated') reload();
   });
 
-  const all = msgs.data ?? [];
+  const all = useMemo(() => (msgs.data ?? []).filter((m) => isOn(m.channel)), [msgs.data, isOn]);
   const providerName = (id: string | null) => providers.find((p) => p.id === id)?.slug;
   const list = all.filter((m) => (!channel || m.channel === channel) && (!provider || providerName(m.providerInstanceId) === provider));
   const counts = useMemo(() => {
@@ -149,6 +162,8 @@ export default function UserWorkspace({ unassigned }: { unassigned?: boolean }) 
     reload();
   };
 
+  const quickCards = messagingOn || (!!user && (isOn('twofa') || isOn('nafath')));
+
   if (!unassigned && !user) {
     return (
       <div className="card">
@@ -180,7 +195,10 @@ export default function UserWorkspace({ unassigned }: { unassigned?: boolean }) 
         </div>
       )}
 
+      {quickCards && (
       <div className="quick">
+        {messagingOn && (
+        <>
         <div className={`card quick-card code`} key={latestCode?.id ?? 'none'}>
           <span className="label">
             Latest code {latestCode && <span style={{ textTransform: 'none', letterSpacing: 0 }}>· {CHANNEL_LABEL[latestCode.channel]} · {timeAgo(latestCode.createdAt)}</span>}
@@ -221,10 +239,15 @@ export default function UserWorkspace({ unassigned }: { unassigned?: boolean }) 
             <span className="faint small">Verification and reset links from messages appear here.</span>
           )}
         </div>
-        {user && <UserAuthenticators userId={user.id} />}
+        </>
+        )}
+        {user && isOn('twofa') && <UserAuthenticators userId={user.id} />}
+        {user && isOn('nafath') && <NafathCard slug={slug} user={user} hasInstances={hasNafath} />}
       </div>
+      )}
 
-      {user && (
+      {/* One tab left: no strip, the section's own heading says what it is. */}
+      {user && tabIds.length > 1 && (
         <Tabs
           label="Workspace"
           className="ws-tabs"
@@ -235,11 +258,14 @@ export default function UserWorkspace({ unassigned }: { unassigned?: boolean }) 
             { id: 'messages', label: 'Messages', count: all.length || null },
             { id: 'rules', label: 'Scenario rules', count: user.activeRules || null },
             { id: 'push', label: 'Push' },
-          ]}
+            { id: 'nafath', label: 'Nafath' },
+          ].filter((t) => tabIds.includes(t.id))}
         />
       )}
       {user && view === 'rules' && <RulesPanel slug={slug} scope="user" ownerRef={user.id} providers={providers} title={`Scenario for ${user.name}`} />}
       {user && view === 'push' && <UserPushBlock slug={slug} userId={user.id} userName={user.name} />}
+      {user && view === 'nafath' && <UserNafathBlock slug={slug} user={user} />}
+      {user && tabIds.length === 0 && !quickCards && <NoChannels slug={slug} />}
 
       {view === 'messages' && (
       <div className={`split ${selected ? 'has-selection' : ''}`} ref={splitRef}>
@@ -252,7 +278,7 @@ export default function UserWorkspace({ unassigned }: { unassigned?: boolean }) 
               onChange={(id) => setChannel(id as typeof channel)}
               items={[
                 { id: '', label: 'All', count: all.length, zero: true },
-                ...CHANNELS.map((c) => ({ id: c, label: CHANNEL_LABEL[c], text: CHANNEL_LABEL[c], icon: <ChannelIcon channel={c} size={12} />, count: counts[c], zero: true })),
+                ...channels.map((c) => ({ id: c, label: CHANNEL_LABEL[c], text: CHANNEL_LABEL[c], icon: <ChannelIcon channel={c} size={12} />, count: counts[c], zero: true })),
               ]}
             />
           </div>
@@ -279,7 +305,7 @@ export default function UserWorkspace({ unassigned }: { unassigned?: boolean }) 
           <ErrorBox error={msgs.error} />
           {list.length === 0 && !msgs.loading ? (
             <Empty title={all.length ? 'No messages match' : 'No messages yet'}>
-              {all.length ? 'Try another channel or search.' : user ? 'Send an email, SMS or WhatsApp to this user from your app and it appears here instantly.' : 'Nothing unassigned.'}
+              {all.length ? 'Try another channel or search.' : user ? `Send ${oneMessageOf(channels)} to this user from your app and it appears here instantly.` : 'Nothing unassigned.'}
             </Empty>
           ) : (
             <div className="timeline">
@@ -380,8 +406,9 @@ export function StatusBadge({ status }: { status: string }) {
 function ReplyBar({ user, messages, selected, onSent }: { user: TestUser; messages: Message[]; selected: Message | null; onSent: () => void }) {
   const { slug, overview } = useProject();
   const gate = useGate(slug)('walkthroughs.run');
+  const { isOn } = useModules();
   const channels = (['sms', 'whatsapp', 'email'] as Channel[]).filter(
-    (c) => overview.providers.some((p) => p.channel === c && (c === 'email' || p.preset !== 'smtp')) && (c === 'email' ? !!user.email : !!(user.phone || user.whatsapp)),
+    (c) => isOn(c) && overview.providers.some((p) => p.channel === c && (c === 'email' || p.preset !== 'smtp')) && (c === 'email' ? !!user.email : !!(user.phone || user.whatsapp)),
   );
   const [channel, setChannel] = useState<Channel>(channels[0] ?? 'sms');
   const [text, setText] = useState('');
@@ -537,6 +564,8 @@ function UserHeader({ user: u, onEdit }: { user: TestUser; onEdit: () => void })
   const { slug } = useProject();
   const editGate = useGate(slug)('walkthroughs.run');
   const [showPw, setShowPw] = useState(false);
+  const { isOn } = useModules();
+  const phoneOn = isOn('sms') || isOn('whatsapp');
   const cred = (k: string, v: string | null, opts: { secret?: boolean } = {}) =>
     v ? (
       <span className="cred">
@@ -565,8 +594,9 @@ function UserHeader({ user: u, onEdit }: { user: TestUser; onEdit: () => void })
         </div>
         <div className="creds">
           {cred('Email', u.email)}
-          {cred('Phone', u.phone)}
-          {u.whatsapp && u.whatsapp !== u.phone && cred('WhatsApp', u.whatsapp)}
+          {phoneOn && cred('Phone', u.phone)}
+          {isOn('nafath') && cred(nationalIdLabel(u.nationalId), u.nationalId ?? null)}
+          {isOn('whatsapp') && u.whatsapp && u.whatsapp !== u.phone && cred('WhatsApp', u.whatsapp)}
           {cred('Password', u.password, { secret: true })}
         </div>
         {u.notes && <p className="small muted" style={{ margin: '8px 0 0' }}>{u.notes}</p>}
@@ -578,6 +608,28 @@ function UserHeader({ user: u, onEdit }: { user: TestUser; onEdit: () => void })
           Edit
         </button>
       </div>
+    </div>
+  );
+}
+
+/** A user page with nothing below the header (no messaging, push, 2FA or Nafath module): say why, and where to go. */
+function NoChannels({ slug }: { slug: string }) {
+  const { isOn } = useModules();
+  return (
+    <div className="card">
+      <Empty title="This project has no message channels on">
+        <p>The sign-in details above are what this user has here. Inboxes and delivery rules show when email, SMS or WhatsApp is on.</p>
+        <div className="row" style={{ justifyContent: 'center' }}>
+          {isOn('payments') && (
+            <Link to={`/p/${slug}/payments`} className="btn primary">
+              Open Payments
+            </Link>
+          )}
+          <Link to={`/p/${slug}/settings?tab=modules`} className="btn">
+            Settings → Modules
+          </Link>
+        </div>
+      </Empty>
     </div>
   );
 }

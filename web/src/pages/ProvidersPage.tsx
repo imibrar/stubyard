@@ -8,6 +8,8 @@ import { createLoginProvider, LoginProviderDetail, LoginProviderRow, OIDC_FLAVOR
 import { createPaymentProvider, PaymentAddFields, PaymentsCategory, usePaymentInstances, type PaymentsData } from '../components/PaymentProviders';
 import { LLM_CATEGORY } from '../components/LlmProviders';
 import { PUSH_CATEGORY } from '../components/PushProviders';
+import { EINVOICE_CATEGORY } from '../components/EinvoiceProviders';
+import { NAFATH_CATEGORY } from '../components/NafathProviders';
 import { CopyUrl, DetailHead, InstanceRow, providersPath, SectionTabs, useSection } from '../components/providerLayout';
 import { WaTemplatesCard } from '../components/WaTemplates';
 import { Badge, ChannelIcon, CodeBlock, Empty, ErrorBox, Modal, useToast } from '../components/ui';
@@ -15,6 +17,8 @@ import { useProject, useProjects } from '../context';
 import { useFetch, useNewAction } from '../hooks';
 import { Tabs } from '../components/layout';
 import { Page } from './ProjectPage';
+import { ModuleOff } from '../components/ModuleOff';
+import { providerCategoryOn, useModules } from '../modules';
 import '../styles/providers.css';
 
 // ---------------- category registry ----------------
@@ -28,6 +32,8 @@ export interface ProvidersData {
   labels: string[];
   login: ReturnType<typeof useLoginProviders>;
   payments: PaymentsData;
+  /** Is the payment gateway offered when adding (the project's modules)? */
+  gatewayOn: (id: string) => boolean;
 }
 interface Ctx extends ProvidersData {
   /** Opens the add modal on a category (optionally with a preset chosen). */
@@ -145,7 +151,7 @@ export const PROVIDER_CATEGORIES: CategoryDef[] = [
     icon: (size) => <Icon name="lock" size={size} />,
     guidePrefix: 'pay',
     status: (d) => (d.payments.instances ? { n: d.payments.instances.length, problems: d.payments.instances.flatMap((p) => p.problems) } : { n: null, problems: [] }),
-    options: (d) => (d.payments.reference?.presets ?? []).map((p) => ({ id: p.id, name: p.name, description: p.description, available: p.available })),
+    options: (d) => (d.payments.reference?.presets ?? []).filter((p) => d.gatewayOn(p.id)).map((p) => ({ id: p.id, name: p.name, description: p.description, available: p.available })),
     AddFields: PaymentAddFields,
     create: async (d, preset, form) => {
       const s = await createPaymentProvider(d.slug, preset, form);
@@ -156,6 +162,8 @@ export const PROVIDER_CATEGORIES: CategoryDef[] = [
   },
   LLM_CATEGORY,
   PUSH_CATEGORY,
+  EINVOICE_CATEGORY,
+  NAFATH_CATEGORY,
 ];
 
 export const findCategory = (id: string | undefined) => PROVIDER_CATEGORIES.find((c) => c.id === id);
@@ -177,57 +185,68 @@ export default function ProvidersPage() {
   const params = useParams();
   const nav = useNavigate();
   const [adding, setAdding] = useState<{ category: string; preset?: string } | null>(null);
-  const current = findCategory((params['*'] ?? '').split('/')[0]);
-  const ctx: Ctx = { slug, overview, reload, presets: sys.data?.presets ?? [], labels: sys.data?.labels ?? [], login, payments, add: (category, preset) => setAdding({ category, preset }) };
-  const statuses = new Map(PROVIDER_CATEGORIES.map((c) => [c.id, c.status(ctx)]));
-  useNewAction({ provider: () => setAdding({ category: (current ?? PROVIDER_CATEGORIES[0]).id }) });
+  const { isOn, gatewayOn } = useModules();
+  // Only the categories the project's modules show; a hidden one reached by URL shows ModuleOff (CategoryView).
+  const categories = PROVIDER_CATEGORIES.filter((c) => providerCategoryOn(c.id, isOn));
+  const visible = findCategory((params['*'] ?? '').split('/')[0]);
+  const current = visible && categories.includes(visible) ? visible : undefined;
+  const ctx: Ctx = { slug, overview, reload, presets: sys.data?.presets ?? [], labels: sys.data?.labels ?? [], login, payments, gatewayOn, add: (category, preset) => setAdding({ category, preset }) };
+  const statuses = new Map(categories.map((c) => [c.id, c.status(ctx)]));
+  const addFirst = () => categories.length > 0 && setAdding({ category: (current ?? categories[0]).id });
+  useNewAction({ provider: addFirst });
 
   return (
     <Page
       title="Providers"
-      description="Simulated provider accounts your app sends through. Add one instance per real account (primary, fallback, marketing…): each has its own URL, settings and failure rules."
+      description="Fake provider accounts your app talks to. Add one instance per real account (primary, fallback, marketing…): each has its own URL, settings and test behaviour."
       descriptionKey="Providers"
       actions={
-        <button className="btn primary" onClick={() => setAdding({ category: (current ?? PROVIDER_CATEGORIES[0]).id })} {...gate('project.providers')}>
-          <Icon name="plus" size={14} /> Add {current ? current.noun : 'provider'}
-        </button>
+        categories.length > 0 && (
+          <button className="btn primary" onClick={addFirst} {...gate('project.providers')}>
+            <Icon name="plus" size={14} /> Add {current ? current.noun : 'provider'}
+          </button>
+        )
       }
     >
-      <Tabs
-        as="nav"
-        className="prov-tabs"
-        label="Provider categories"
-        value={current?.id ?? ''}
-        items={PROVIDER_CATEGORIES.map((c) => {
-          const { n, problems } = statuses.get(c.id)!;
-          return {
-            id: c.id,
-            to: providersPath(slug, c.id),
-            text: c.label,
-            title: problems.length ? problems.join(' · ') : `${c.label}: ${c.sub}`,
-            icon: c.icon(14),
-            label: c.label,
-            count: n ?? undefined,
-            zero: true,
-            extra: (
-              <>
-                <span className="tab-sub">{c.sub}</span>
-                {n === null && <span className="tab-n zero">…</span>}
-                {problems.length > 0 && <span className="tab-dot" aria-label={`${problems.length} problem${problems.length > 1 ? 's' : ''}`} />}
-              </>
-            ),
-          };
-        })}
-      />
+      {/* One visible category: the strip would only repeat the page; the header and the category panel say enough. */}
+      {categories.length > 1 && (
+        <Tabs
+          as="nav"
+          className="prov-tabs"
+          label="Provider categories"
+          value={current?.id ?? ''}
+          items={categories.map((c) => {
+            const { n, problems } = statuses.get(c.id)!;
+            return {
+              id: c.id,
+              to: providersPath(slug, c.id),
+              text: c.label,
+              title: problems.length ? problems.join(' · ') : `${c.label}: ${c.sub}`,
+              icon: c.icon(14),
+              label: c.label,
+              count: n ?? undefined,
+              zero: true,
+              extra: (
+                <>
+                  <span className="tab-sub">{c.sub}</span>
+                  {n === null && <span className="tab-n zero">…</span>}
+                  {problems.length > 0 && <span className="tab-dot" aria-label={`${problems.length} problem${problems.length > 1 ? 's' : ''}`} />}
+                </>
+              ),
+            };
+          })}
+        />
+      )}
       <Routes>
-        <Route index element={<FirstTab statuses={statuses} />} />
-        <Route path=":category/:instance?" element={<CategoryView ctx={ctx} />} />
+        <Route index element={<FirstTab categories={categories} statuses={statuses} />} />
+        <Route path=":category/:instance?" element={<CategoryView ctx={ctx} categories={categories} />} />
         <Route path="*" element={<Navigate to={providersPath(slug)} replace />} />
       </Routes>
       {adding && (
         <AddProviderModal
           d={ctx}
           initial={adding}
+          categories={categories}
           onClose={() => setAdding(null)}
           onCreated={(category, instance) => nav(providersPath(slug, category, instance))}
         />
@@ -247,20 +266,22 @@ function problemsOf(list: ProviderInstance[], presets: Preset[] | undefined) {
 }
 
 /** /providers without a tab: the first category that has instances (waits while a count is still loading). */
-function FirstTab({ statuses }: { statuses: Map<string, { n: number | null }> }) {
+function FirstTab({ categories, statuses }: { categories: CategoryDef[]; statuses: Map<string, { n: number | null }> }) {
   const { slug } = useProject();
-  for (const c of PROVIDER_CATEGORIES) {
+  if (!categories.length) return <ModuleOff label="Every provider category" />;
+  for (const c of categories) {
     const n = statuses.get(c.id)?.n;
     if (n === null) return <p className="muted">Loading…</p>;
     if (n) return <Navigate to={providersPath(slug, c.id)} replace />;
   }
-  return <Navigate to={providersPath(slug, PROVIDER_CATEGORIES[0].id)} replace />;
+  return <Navigate to={providersPath(slug, categories[0].id)} replace />;
 }
 
-function CategoryView({ ctx }: { ctx: Ctx }) {
+function CategoryView({ ctx, categories }: { ctx: Ctx; categories: CategoryDef[] }) {
   const { category, instance } = useParams();
   const def = findCategory(category);
   if (!def) return <Navigate to={providersPath(ctx.slug)} replace />;
+  if (!categories.includes(def)) return <ModuleOff label={def.label} />;
   return <def.Panel key={def.id} ctx={ctx} def={def} instance={instance} />;
 }
 
@@ -671,8 +692,9 @@ export function PaymentGateways({ instance, pathFor, adding, setAdding }: { inst
   const login = useLoginProviders(slug);
   const payments = usePaymentInstances(slug);
   const nav = useNavigate();
+  const { gatewayOn } = useModules();
   const def = findCategory('payments')!;
-  const ctx: Ctx = { slug, overview, reload, presets: sys.data?.presets ?? [], labels: sys.data?.labels ?? [], login, payments, add: (_category, preset) => setAdding({ preset }) };
+  const ctx: Ctx = { slug, overview, reload, presets: sys.data?.presets ?? [], labels: sys.data?.labels ?? [], login, payments, gatewayOn, add: (_category, preset) => setAdding({ preset }) };
   return (
     <>
       <PaymentsCategory ctx={ctx} def={def} instance={instance} pathFor={pathFor} />
@@ -755,6 +777,12 @@ function AddProviderModal({
             ))}
           </div>
         )}
+        {def.id === 'payments' && d.payments.reference && options.length === 0 ? (
+          <p className="muted" role="status">
+            No payment gateways chosen for this project — change it in <Link to={`/p/${d.slug}/settings?tab=modules`}>Settings → Modules</Link>.
+          </p>
+        ) : (
+        <>
         <div className="prov-presets grid-auto" role="radiogroup" aria-label="Provider">
           {options.map((x) => (
             <label key={x.id} className={`prov-preset ${preset === x.id ? 'active' : ''} ${x.available ? '' : 'faint'}`} title={x.description}>
@@ -770,6 +798,8 @@ function AddProviderModal({
           ))}
         </div>
         <def.AddFields d={d} def={def} preset={preset} form={form} set={setForm} />
+        </>
+        )}
       </div>
     </Modal>
   );

@@ -14,10 +14,14 @@ import { PERSONA_MCP_TOOLS } from '../../personas/mcp-tools.js';
 import { PUSH_MCP_TOOLS } from '../../push/mcp-tools.js';
 import { STORYBOARD_MCP_TOOLS } from '../../storyboards/mcp-tools.js';
 import { FEATURE_MCP_TOOLS } from '../../features/mcp-tools.js';
+import { CONTRACT_MCP_TOOLS } from '../../contracts/mcp-tools.js';
+import { EINVOICE_MCP_TOOLS } from '../../einvoice/mcp-tools.js';
+import { NAFATH_MCP_TOOLS } from '../../nafath/mcp-tools.js';
 import { registeredRoutes } from '../../access/hook.js';
 import { routeAccess, type RouteAccess } from '../../access/permissions.js';
 import type { Principal } from '../../access/service.js';
 import { hostHttpBase, hostHttpsBase } from '../../config.js';
+import { GATEWAY_IDS, MODULE_IDS } from '../../projects/modules.js';
 
 /**
  * MCP server (Model Context Protocol, Streamable HTTP transport, JSON responses) at /mcp.
@@ -58,15 +62,19 @@ const obj = (properties: Json, required: string[] = []) => ({ type: 'object', pr
 const PROJECT = s('stubyard project slug, e.g. "hyper" (see list_projects)');
 const USER = s('Test user: id, email, phone, name or role (e.g. "admin", "sales", "customer3@hyper.test")');
 const CHANNEL = s('Channel', { enum: ['email', 'sms', 'whatsapp'] });
+const RUN_EXPECTATIONS = { type: 'array', description: 'Expectations: what the run should cause, e.g. [{"kind":"message","channel":"sms","to":"customer","otp":true,"count":1}] (kinds message, payment, webhook, provider_call, traffic, lint, contract; see GET /api/agent-guide)', items: { type: 'object' } };
 const RUN = s('Test run key or id (see start_run): scope the call to that run (its users, rules and messages)');
 
 const TOOLS: Tool[] = [
   {
     name: 'list_projects',
-    description: 'List stubyard projects (one per app under test) with counts.',
+    description: 'List stubyard projects (one per app under test) with counts. Each project has `modules`: the feature areas shown in its dashboard ({ on, gateways? }), or "all".',
     inputSchema: obj({}),
     annotations: { readOnlyHint: true },
-    call: () => ['GET', '/api/projects'],
+    run: async (_a, { api }) => {
+      const list = (await api('GET', '/api/projects')) as Json[];
+      return list.map((p) => ({ ...p, modules: (p.settings as Json | undefined)?.modules ?? 'all' }));
+    },
   },
   {
     name: 'list_test_users',
@@ -303,11 +311,18 @@ const TOOLS: Tool[] = [
     name: 'get_traffic',
     description: 'Recent requests stubyard received or sent for a project (API calls, SMTP sessions, callbacks), including errors and 404s. Use to debug "nothing arrived".',
     inputSchema: obj(
-      { project: PROJECT, outcome: s('ok, unmatched, invalid, rejected, forced_error, internal_error, network_error'), search: s('Text search'), limit: n('Default 20'), run: RUN },
+      {
+        project: PROJECT,
+        outcome: s('ok, unmatched, invalid, rejected, forced_error, internal_error, network_error'),
+        search: s('Text search'),
+        limit: n('Default 20'),
+        run: RUN,
+        contract: s('OpenAPI contract checks: checked (any result) | issues (error or warn) | error | warn', { enum: ['checked', 'issues', 'error', 'warn'] }),
+      },
       ['project'],
     ),
     annotations: { readOnlyHint: true },
-    call: (a) => ['GET', `/api/logs${q({ project: a.project, outcome: a.outcome, q: a.search, limit: a.limit ?? 20, run: a.run })}`],
+    call: (a) => ['GET', `/api/logs${q({ project: a.project, outcome: a.outcome, q: a.search, limit: a.limit ?? 20, run: a.run, contract: a.contract })}`],
   },
   {
     name: 'get_request',
@@ -348,13 +363,14 @@ const TOOLS: Tool[] = [
         capture_unattributed: { type: 'boolean', description: 'Serial CI: messages / requests no other run claims belong to this run' },
         claims: { type: 'array', items: { type: 'string' }, description: 'Extra strings that attribute API-mock / webhook calls to this run (e.g. an order id prefix)' },
         replace: { type: 'boolean', description: 'Stop and purge an active run with the same key first' },
+        expectations: { ...RUN_EXPECTATIONS, description: `${RUN_EXPECTATIONS.description}. The default "nothing unexpected" checks stay on; check_run gives the verdict` },
       },
       ['project'],
     ),
     call: (a) => [
       'POST',
       `/api/projects/${enc(String(a.project))}/runs`,
-      { key: a.key, label: a.label, ttlMinutes: a.ttl_minutes, users: a.users, captureUnattributed: a.capture_unattributed, claims: a.claims, replace: a.replace },
+      { key: a.key, label: a.label, ttlMinutes: a.ttl_minutes, users: a.users, captureUnattributed: a.capture_unattributed, claims: a.claims, replace: a.replace, expectations: a.expectations },
     ],
   },
   {
@@ -368,9 +384,54 @@ const TOOLS: Tool[] = [
   },
   {
     name: 'stop_run',
-    description: 'Stop a test run: freezes and returns its report and removes its rules and mock overrides. purge=true also deletes its users, messages, emails and logs.',
-    inputSchema: obj({ project: PROJECT, run: s('Run key or id'), purge: { type: 'boolean', description: 'Also delete the run’s data' } }, ['project', 'run']),
-    call: (a) => ['POST', `/api/projects/${enc(String(a.project))}/runs/${enc(String(a.run))}/stop${q({ purge: a.purge ? 1 : undefined })}`],
+    description:
+      'Stop a test run: freezes and returns its report (with the verdict) and removes its rules and mock overrides. purge=true also deletes its users, messages, emails and logs. ' +
+      'settle_seconds first waits for the run’s queued deliveries (60 s at most); call check_run before stopping.',
+    inputSchema: obj(
+      { project: PROJECT, run: s('Run key or id'), purge: { type: 'boolean', description: 'Also delete the run’s data' }, settle_seconds: n('Wait up to this many seconds for queued run work before freezing (max 60)') },
+      ['project', 'run'],
+    ),
+    call: (a) => ['POST', `/api/projects/${enc(String(a.project))}/runs/${enc(String(a.run))}/stop${q({ purge: a.purge ? 1 : undefined, settle: a.settle_seconds })}`],
+  },
+  {
+    name: 'check_run',
+    description:
+      'One pass / fail / pending answer for a test run: its declared expectations plus the default "nothing unexpected" checks (failed provider calls, ' +
+      'rejected callbacks to the app, lint errors, duplicate / unassigned / failed messages, queued work), each item with a message and evidence links. ' +
+      'Active run: evaluated now; stopped run: the verdict frozen at stop. `expectations` evaluates those instead (nothing saved; set_run_expectations saves). ' +
+      'wait_seconds waits for queued deliveries first (max 60); junit=true returns JUnit XML.',
+    inputSchema: obj(
+      {
+        project: PROJECT,
+        run: s('Run key or id'),
+        expectations: { ...RUN_EXPECTATIONS, description: `${RUN_EXPECTATIONS.description}. Given: evaluated ad hoc instead of the run’s own` },
+        wait_seconds: n('Wait up to this many seconds for the run’s queued work (max 60)'),
+        junit: { type: 'boolean', description: 'Return the verdict as JUnit XML' },
+      },
+      ['project', 'run'],
+    ),
+    annotations: { readOnlyHint: true },
+    run: async (a, { api }) => {
+      const url = `/api/projects/${enc(String(a.project))}/runs/${enc(String(a.run))}/verdict${q({ settle: a.wait_seconds, format: a.junit ? 'junit' : undefined })}`;
+      return a.expectations !== undefined ? api('POST', url, { items: a.expectations }) : api('GET', url);
+    },
+  },
+  {
+    name: 'set_run_expectations',
+    description:
+      'Declare what an active test run should cause (saved on the run; check_run and stop_run evaluate them). Replaces the run’s expectations, or append=true adds to them. ' +
+      'defaults=false (or {"duplicateMessages": false}) turns default checks off.',
+    inputSchema: obj(
+      {
+        project: PROJECT,
+        run: s('Run key or id'),
+        items: RUN_EXPECTATIONS,
+        defaults: { type: ['boolean', 'object'], description: 'Default checks: true (all on), false (all off) or {"<name>": false}: providerCalls, appCallbacks, lintErrors, duplicateMessages, unassignedMessages, failedMessages, pendingWork, contractErrors' },
+        append: { type: 'boolean', description: 'Add the items (and overlay defaults) instead of replacing' },
+      },
+      ['project', 'run'],
+    ),
+    call: (a) => ['PUT', `/api/projects/${enc(String(a.project))}/runs/${enc(String(a.run))}/expectations${q({ append: a.append ? 1 : undefined })}`, { items: a.items, defaults: a.defaults }],
   },
   {
     name: 'get_run_report',
@@ -601,7 +662,8 @@ const TOOLS: Tool[] = [
   {
     name: 'create_project',
     description:
-      'Create a stubyard project for an app (with an SMTP email instance) and generate test users, e.g. roles [{"role":"admin","count":1},{"role":"customer","count":9}]. ' +
+      'Create a stubyard project for an app (with an SMTP email instance, unless `modules` leaves email out) and generate test users, e.g. roles [{"role":"admin","count":1},{"role":"customer","count":9}]. ' +
+      'Optional `modules` picks the feature areas the dashboard shows for this project (display only: traffic to a hidden module still works); omit it for everything. ' +
       'Returns the project and its test users.',
     inputSchema: obj(
       {
@@ -611,12 +673,29 @@ const TOOLS: Tool[] = [
         roles: { type: 'array', description: 'Test users to generate per role', items: obj({ role: s('Role name'), count: n('How many') }, ['role', 'count']) },
         admins: n('Shortcut: number of admin users'),
         customers: n('Shortcut: number of customer users'),
+        modules: {
+          type: 'object',
+          description:
+            'Feature areas to show for this project: { on: [module ids], gateways?: [payment gateway ids] }. A plain array of module ids is also accepted (same as { on: [...] }). ' +
+            'Omit for everything on. Unknown ids are rejected.',
+          properties: {
+            on: { type: 'array', description: 'Module ids to show', items: { type: 'string', enum: [...MODULE_IDS] } },
+            gateways: { type: 'array', description: 'Payment gateways to show (only with payments on); omit for every gateway', items: { type: 'string', enum: [...GATEWAY_IDS] } },
+          },
+        },
       },
       ['name'],
     ),
     run: async (a, { api }) => {
       const gen = a.roles || a.admins || a.customers ? { roles: a.roles, admins: a.admins, customers: a.customers } : undefined;
-      const project = (await api('POST', '/api/projects', { name: a.name, slug: a.slug, description: a.description, generateUsers: gen })) as Json;
+      const modules = Array.isArray(a.modules) ? { on: a.modules } : a.modules;
+      const project = (await api('POST', '/api/projects', {
+        name: a.name,
+        slug: a.slug,
+        description: a.description,
+        generateUsers: gen,
+        ...(modules !== undefined && modules !== null ? { settings: { modules } } : {}),
+      })) as Json;
       const users = await api('GET', `/api/projects/${enc(String(project.slug))}/users`);
       return { project, users };
     },
@@ -667,6 +746,12 @@ const TOOLS: Tool[] = [
   ...STORYBOARD_MCP_TOOLS,
   // Features board (feature → task → subtask, images), see features/mcp-tools.ts
   ...FEATURE_MCP_TOOLS,
+  // OpenAPI contracts (import a spec as mocks, contract checks and issues), see contracts/mcp-tools.ts
+  ...CONTRACT_MCP_TOOLS,
+  // E-invoicing (fake ZATCA Fatoora: instances, OTP, invoices, sample/validate, faults), see einvoice/mcp-tools.ts
+  ...EINVOICE_MCP_TOOLS,
+  // Fake Nafath (requests, approve as the person, faults, instances), see nafath/mcp-tools.ts
+  ...NAFATH_MCP_TOOLS,
 ];
 
 /**
@@ -679,7 +764,9 @@ const TOOLS: Tool[] = [
 const P = '/api/projects/p';
 const COMPOSITE_ROUTE: Record<string, [method: string, path: string]> = {
   // http/routes/mcp.ts
+  list_projects: ['GET', '/api/projects'],
   create_project: ['POST', '/api/projects'],
+  check_run: ['GET', `${P}/runs/x/verdict`],
   lint_report: ['GET', `${P}/lint`],
   list_webhooks: ['GET', `${P}/webhook-endpoints`],
   create_webhook_endpoint: ['POST', `${P}/webhook-endpoints`],
@@ -764,6 +851,8 @@ const COMPOSITE_ROUTE: Record<string, [method: string, path: string]> = {
   unregister_push_device: ['POST', `${P}/push/devices/x/unregister`],
   set_push_fault: ['POST', `${P}/push/faults`],
   reset_push: ['DELETE', `${P}/push/notifications`],
+  // Nafath
+  approve_nafath: ['POST', `${P}/nafath/requests/x/choose`],
   // AI chat
   list_chat_agents: ['GET', `${P}/chat/agents`],
   ask_agent: ['POST', `${P}/chat/agents/x/ask`],
@@ -869,7 +958,7 @@ function httpErrorText(status: number, parsed: unknown, raw: string): string {
 }
 
 export async function registerMcpRoutes(app: FastifyInstance, hub: Hub): Promise<void> {
-  const version = '0.18.1';
+  const version = '0.19.0';
 
   /**
    * Internal API call for composite tools, made for the caller (Teams mode: an acting ticket, so the call has exactly
@@ -940,7 +1029,7 @@ export async function registerMcpRoutes(app: FastifyInstance, hub: Hub): Promise
             'stubyard is a local testing hub: the app sends email/SMS/WhatsApp to stubyard instead of real providers. ' +
             'Use test-user addresses from list_test_users in test data; read OTPs with wait_for_message / get_latest_code and 2FA codes with get_2fa_code. ' +
             'Simulate failures with set_user_scenario / set_provider_rule and reset them afterwards. Never use real phones or mailboxes. ' +
-            'Callbacks not arriving? Run doctor. To author manual test walkthroughs, call describe_storyboards first. The project plan (features, tasks, subtasks) is in list_features / get_feature; keep it up to date with add_task / update_task. Full guide: GET /api/agent-guide.',
+            'Callbacks not arriving? Run doctor. For one pass/fail answer for a test run use check_run. To author manual test walkthroughs, call describe_storyboards first. The project plan (features, tasks, subtasks) is in list_features / get_feature; keep it up to date with add_task / update_task. To mock an API from its OpenAPI spec and check requests against it, use import_openapi and then get_contract_issues. For ZATCA e-invoicing tests, create_einvoice_instance gives the URLs; einvoice_sample / validate_einvoice check invoice XML and wait_for_einvoice reads what your app sent. For Nafath logins, create_nafath_instance gives the URLs; wait_for_nafath_request sees what your app started and approve_nafath decides it as the person. Full guide: GET /api/agent-guide.',
         });
       }
       case 'ping':

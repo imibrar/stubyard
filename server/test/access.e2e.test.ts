@@ -93,7 +93,7 @@ describe('sign-in: Open mode (no admin configured)', () => {
     expect(hub.access.mode).toBe('open');
     const sys = await call('GET', '/api/system');
     expect(sys.status).toBe(200);
-    expect(Object.keys(sys.body).sort()).toEqual(['labels', 'mailpit', 'name', 'ports', 'presets', 'tls', 'version']);
+    expect(Object.keys(sys.body).sort()).toEqual(['hostPorts', 'labels', 'mailpit', 'name', 'ports', 'presets', 'tls', 'version']);
     expect((await call('POST', '/api/projects', { json: { name: 'Open' } })).status).toBe(201);
     expect((await call('GET', '/api/projects')).status).toBe(200);
     const list = await call('POST', '/mcp', { json: { jsonrpc: '2.0', id: 1, method: 'tools/list' } });
@@ -132,6 +132,10 @@ describe('permission table', () => {
       expect(routeAccess('POST', '/api/projects/:slug/walkthroughs/:id/finish')).toMatchObject({ permission: 'walkthroughs.run' });
       expect(routeAccess('PATCH', '/api/projects/:slug/providers/:instance')).toMatchObject({ permission: 'project.providers' });
       expect(routeAccess('POST', '/api/projects/:slug/reset')).toMatchObject({ permission: 'project.reset' });
+      // Nafath: instance views (no APP-KEY) are project.view; Connect carries the APP-KEY and needs project.providers.
+      expect(routeAccess('GET', '/api/projects/:slug/nafath/instances')).toMatchObject({ permission: 'project.view' });
+      expect(routeAccess('GET', '/api/projects/:slug/nafath/instances/:instance')).toMatchObject({ permission: 'project.view' });
+      expect(routeAccess('GET', '/api/projects/:slug/nafath/instances/:instance/connect')).toMatchObject({ permission: 'project.providers' });
       expect(routeAccess('PATCH', '/api/projects/:slug')).toMatchObject({ permission: 'project.settings' });
       expect(routeAccess('POST', '/api/factory-reset')).toMatchObject({ permission: 'instance.admin', scope: 'none' });
       expect(routeAccess('HEAD', '/api/system')).toMatchObject({ permission: 'public' });

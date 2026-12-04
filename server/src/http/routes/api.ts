@@ -9,18 +9,28 @@ import { httpsGuide, setupGuide } from '../../setup/guide.js';
 import { resetCounters } from '../../maintenance/retention.js';
 import { relintOnSettingsChange } from '../../lint/recheck.js';
 import type { Run } from '../../repos/runs.js';
+import type { LogQuery } from '../../repos/logs.js';
 import { runParam } from './runs.js';
 import { requireProjectVisible, requireRecordAccess, visibleProjectIds } from '../../access/scope.js';
+import { isModuleOn } from '../../projects/modules.js';
 import { Readable } from 'node:stream';
 
 type Params = { slug: string; id: string; instance: string };
 type Q = Record<string, string | undefined>;
 
 /** The hub version (GET /api, exported specs). */
-export const VERSION = '0.18.1';
+export const VERSION = '0.19.0';
 
 /** Mail parts shown inline (raster images only: SVG can carry script). Everything else is served as a download. */
 const SAFE_INLINE_IMAGES = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/webp']);
+
+const CONTRACT_FILTERS: NonNullable<LogQuery['contract']>[] = ['checked', 'issues', 'error', 'warn'];
+
+/** /api/logs?contract=: checked | issues | error | warn (C1). */
+function contractFilter(v: string): LogQuery['contract'] {
+  if (!CONTRACT_FILTERS.includes(v as NonNullable<LogQuery['contract']>)) throw new HttpError(400, `contract must be one of ${CONTRACT_FILTERS.join(', ')}`);
+  return v as LogQuery['contract'];
+}
 
 function decodeURIComponentSafe(s: string): string {
   try {
@@ -41,6 +51,7 @@ export async function registerApiRoutes(app: FastifyInstance, hub: Hub): Promise
       name: 'stubyard',
       version: VERSION,
       ports: { http: hub.config.httpPort, https: hub.config.httpsPort, smtp: hub.config.smtpPort },
+      hostPorts: { http: hub.config.hostHttpPort, https: hub.config.hostHttpsPort },
       tls: hub.tls ? { names: hub.tls.names, caFingerprint: hub.tls.caFingerprint, caCreatedAt: hub.tls.caCreatedAt } : null,
       mailpit: !!hub.mailpit,
       presets: PRESETS,
@@ -66,7 +77,7 @@ export async function registerApiRoutes(app: FastifyInstance, hub: Hub): Promise
     return hub.projects
       .list()
       .filter((p) => hub.access.sees(req.principal, p.slug))
-      .map((p) => ({ ...p, stats: projectStats(hub, p) }));
+      .map((p) => ({ ...p, stats: projectStats(hub, p), providerCounts: providerCounts(hub, p.id) }));
   });
 
   app.post('/api/projects', async (req, reply) => {
@@ -78,8 +89,8 @@ export async function registerApiRoutes(app: FastifyInstance, hub: Hub): Promise
         description: b.description ? String(b.description) : undefined,
         settings: (b.settings as Project['settings']) ?? undefined,
       });
-      // Every project starts with an SMTP email instance so email works immediately.
-      hub.providers.create(p.id, { preset: 'smtp', slug: 'mail', name: 'SMTP', labels: ['transactional'], isDefault: true });
+      // Every project starts with an SMTP email instance so email works immediately (unless its modules leave email out).
+      if (isModuleOn(p.settings, 'email')) hub.providers.create(p.id, { preset: 'smtp', slug: 'mail', name: 'SMTP', labels: ['transactional'], isDefault: true });
       const gen = b.generateUsers as GenerateOpts | undefined;
       if (gen) generateUsers(hub, p, gen);
       return p;
@@ -128,6 +139,8 @@ export async function registerApiRoutes(app: FastifyInstance, hub: Hub): Promise
     hub.payments?.resetProject(p.id); // payments go; providers and rules stay (rule hits back to 0)
     hub.llm?.resetProject(p.id); // LLM calls and recordings go; mocks and settings stay
     hub.push?.resetProject(p.id); // push notifications and auto-created devices go; instances and registered devices stay
+    hub.einvoice?.resetProject(p.id); // invoices, chains and run CSIDs go; instances and other CSIDs stay (rule hits back to 0)
+    hub.nafath?.resetProject(p.id); // Nafath requests go; instances and users stay (rule hits back to 0)
     hub.autoReplies?.resetProject(p.id); // pending auto-replies cancelled, fires go, uses back to 0; rules stay
     hub.personas?.resetProject(p.id); // persona threads and turns go; personas stay
     hub.storyboards?.resetProject(p.id); // page snapshots go; storyboards, data sets and login recipes stay
@@ -165,7 +178,9 @@ export async function registerApiRoutes(app: FastifyInstance, hub: Hub): Promise
 
   app.get<{ Params: Params }>('/api/projects/:slug/setup', async (req) => {
     const p = hub.projects.require(req.params.slug);
-    return setupGuide(hub, p, hub.providers.list(p.id));
+    // The route needs only project.view; Nafath APP-KEYs show only with project.providers (open mode: no principal, all shown).
+    const showSecrets = !req.principal || hub.access.can(req.principal, 'project.providers', p.slug);
+    return setupGuide(hub, p, hub.providers.list(p.id), showSecrets);
   });
 
   // ---------- Test users ----------
@@ -223,6 +238,9 @@ export async function registerApiRoutes(app: FastifyInstance, hub: Hub): Promise
       password: b.password !== undefined ? nullableStr(b.password) : null,
       pinned: b.pinned === true,
       keep: b.keep === true,
+      nationalId: nullableStr(b.nationalId),
+      // The repo checks it is a plain object of at most 8 KB.
+      identity: b.identity === undefined ? undefined : (b.identity as Record<string, unknown>),
     });
     hub.bus.publish({ type: 'user.changed', projectId: p.id, data: u });
     return reply.status(201).send(withPassword(p, u));
@@ -255,6 +273,8 @@ export async function registerApiRoutes(app: FastifyInstance, hub: Hub): Promise
       password: b.password !== undefined ? nullableStr(b.password) : undefined,
       pinned: typeof b.pinned === 'boolean' ? b.pinned : undefined,
       keep: typeof b.keep === 'boolean' ? b.keep : undefined,
+      nationalId: b.nationalId !== undefined ? nullableStr(b.nationalId) : undefined,
+      identity: b.identity !== undefined ? (b.identity as Record<string, unknown>) : undefined,
     });
     hub.bus.publish({ type: 'user.changed', projectId: p.id, data: u });
     // Keep pin changed: the run that created the user is settled (kept) or pending again (un-kept).
@@ -556,6 +576,7 @@ export async function registerApiRoutes(app: FastifyInstance, hub: Hub): Promise
       limit: q.limit ? Number(q.limit) : undefined,
       testUserId: q.user ? (project ? hub.users.requireRef(project.id, q.user, run?.id).id : q.user) : undefined,
       instance: q.instance || undefined,
+      contract: q.contract ? contractFilter(q.contract) : undefined,
     });
   });
 
@@ -744,6 +765,8 @@ function providerCounts(hub: Hub, projectId: string): Record<string, number> {
     payments: hub.payments.repo.listInstances(projectId).length,
     llm: 2,
     push: hub.push.listInstances(projectId).length,
+    einvoice: hub.einvoice.listInstances(projectId).length,
+    nafath: hub.nafath.listInstances(projectId).length,
   };
 }
 

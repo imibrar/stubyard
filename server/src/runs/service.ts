@@ -5,8 +5,10 @@ import type { Project } from '../repos/projects.js';
 import { RunRepo, checkRunKey, ttlToExpiry, type Run, type RunCounts } from '../repos/runs.js';
 import type { TestUser } from '../repos/users.js';
 import { HttpError } from '../util.js';
+import { mergeExpectations, parseExpectationPatch, parseExpectations, type ExpectationDoc } from './expectations.js';
 import { buildReport, type RunReport } from './report.js';
 import { RunResolver } from './resolver.js';
+import { SETTLE_MAX_MS, evaluateRun, pendingWorkCount, runHasData, type RunVerdict } from './verdict.js';
 
 export interface StartRunInput {
   key?: string;
@@ -18,6 +20,8 @@ export interface StartRunInput {
   /** Stop and purge an active run with the same key (a crashed worker). */
   replace?: boolean;
   users?: { role?: string; count?: number; name?: string }[];
+  /** `{items, defaults}` or a bare array of items (validated; 400 on error). */
+  expectations?: unknown;
 }
 
 export interface MintInput {
@@ -74,6 +78,7 @@ export class RunService {
     const key = i.key ? checkRunKey(String(i.key)) : this.freeKey(project.id);
     const expiresAt = ttlToExpiry(i.ttlMinutes);
     const claims = Array.isArray(i.claims) ? i.claims.map(String).filter(Boolean) : [];
+    const expectations = i.expectations === undefined || i.expectations === null ? undefined : parseExpectations(i.expectations);
     const existing = this.repo.activeByKey(project.id, key);
     if (existing && !i.replace) throw new HttpError(409, `Run "${key}" is already active. Stop it first, or pass "replace": true (stops and purges it)`, { run: this.view(existing) });
     if (i.captureUnattributed) {
@@ -84,7 +89,7 @@ export class RunService {
     }
     if (existing) await this.stop(existing, { purge: true });
     const run = this.hub.db.transaction(() => {
-      const r = this.repo.create(project.id, { key, label: i.label ? String(i.label) : '', expiresAt, captureUnattributed: !!i.captureUnattributed, claims, meta: i.meta ?? {} });
+      const r = this.repo.create(project.id, { key, label: i.label ? String(i.label) : '', expiresAt, captureUnattributed: !!i.captureUnattributed, claims, meta: i.meta ?? {}, expectations });
       const users = (i.users ?? []).flatMap((u) => this.mintIn(project, r, { role: u.role, name: u.name, count: u.count ?? 1 }));
       return { run: this.repo.get(r.id)!, users };
     })();
@@ -149,14 +154,31 @@ export class RunService {
     return out;
   }
 
-  /** Freeze the report, drop the run's rules and mock overrides; with purge also delete its users, messages and logs. */
-  async stop(run: Run, opts: { purge?: boolean; expired?: boolean } = {}): Promise<{ run: Run; report: RunReport }> {
+  /** Replace the run's expectations, or (append) add items and overlay defaults; 409 once the run is stopped. */
+  setExpectations(run: Run, input: unknown, opts: { append?: boolean } = {}): ExpectationDoc {
+    if (run.status !== 'active') throw new HttpError(409, `Run "${run.key}" is stopped; its expectations can no longer change`);
+    const doc = mergeExpectations(run.expectations, parseExpectationPatch(input), !!opts.append);
+    const updated = this.repo.setExpectations(run.id, doc);
+    this.changed(run.projectId, updated);
+    return updated.expectations;
+  }
+
+  /**
+   * Freeze the report (with the verdict), drop the run's rules and mock overrides; with purge also delete its users,
+   * messages and logs. `settleMs` first waits (60 s at most) for the run's queued work to finish.
+   */
+  async stop(run0: Run, opts: { purge?: boolean; expired?: boolean; settleMs?: number } = {}): Promise<{ run: Run; report: RunReport }> {
+    let run = run0;
+    if (run.status === 'active' && opts.settleMs) {
+      await this.settle(run, opts.settleMs);
+      run = this.repo.get(run.id) ?? run;
+    }
     let stopped = run;
     if (run.status === 'active') {
       const at = new Date().toISOString();
       const report = buildReport(this.hub, run, { status: 'stopped', stoppedAt: at, expired: opts.expired });
       stopped = this.hub.db.transaction(() => {
-        const r = this.repo.markStopped(run.id, report);
+        const r = this.repo.markStopped(run.id, report, at);
         this.hub.rules.deleteForRun(run.id);
         this.hub.db.prepare('DELETE FROM run_mock_scenarios WHERE run_id = ?').run(run.id);
         this.hub.storage?.onRunStopped(run.id);
@@ -189,6 +211,8 @@ export class RunService {
       this.hub.autoReplies?.purgeRun(run.id);
       this.hub.personas?.purgeRun(run.id); // its threads, turns and run personas
       this.hub.push?.purgeRun(run.id); // its devices, notifications and push fault rules
+      this.hub.einvoice?.purgeRun(run.id); // its invoices, CSIDs and e-invoicing fault rules
+      this.hub.nafath?.purgeRun(run.id); // its Nafath requests and run fault rules
       return { users, messages: m.deleted, logs, rules, orphans: m.orphanMailpitIds };
     })();
     await this.hub.mailpit?.deleteMessages(counts.orphans).catch(() => undefined);
@@ -227,6 +251,38 @@ export class RunService {
     return { stopped, purged };
   }
 
+  /**
+   * The run's verdict. Active: evaluated live, after waiting up to `settleMs` (60 s at most) for queued work. Stopped:
+   * the verdict frozen in its report; a run stopped before verdicts existed is evaluated live (frozen: false) while
+   * its data is still there, else 409. `expectations` evaluates another document instead (ad hoc, nothing saved).
+   */
+  async verdict(run0: Run, opts: { settleMs?: number; expectations?: ExpectationDoc } = {}): Promise<RunVerdict> {
+    let run = run0;
+    if (run.status === 'active') {
+      await this.settle(run, opts.settleMs);
+      run = this.repo.get(run.id) ?? run;
+      if (run.status === 'active') return evaluateRun(this.hub, run, opts.expectations ?? run.expectations);
+    }
+    const report = run.report as RunReport | null;
+    if (report?.verdict && !opts.expectations) return report.verdict;
+    const had = (report?.messages?.total ?? 0) + (report?.traffic?.total ?? 0) > 0;
+    if (had && !runHasData(this.hub, run.id)) {
+      throw new HttpError(409, report?.verdict ? `Run "${run.key}" was purged: there is no data left to evaluate` : 'Run was stopped and purged before verdicts existed');
+    }
+    const v = evaluateRun(this.hub, run, opts.expectations ?? run.expectations);
+    if (!report?.verdict) v.notes.push('Evaluated now: this run was stopped before verdicts were frozen in run reports');
+    return v;
+  }
+
+  /** Wait (polling every 250 ms, 60 s at most) until the run has no pending schedules or scheduled messages. */
+  private async settle(run: Run, settleMs?: number): Promise<void> {
+    const wait = Math.min(Math.max(0, Number(settleMs) || 0), SETTLE_MAX_MS);
+    const until = Date.now() + wait;
+    while (Date.now() < until && pendingWorkCount(this.hub, run.id) > 0) {
+      await new Promise((r) => setTimeout(r, Math.min(250, Math.max(1, until - Date.now()))));
+    }
+  }
+
   report(run: Run): RunReport {
     return run.status === 'active' || !run.report ? buildReport(this.hub, run) : (run.report as RunReport);
   }
@@ -239,9 +295,12 @@ export class RunService {
   view(run: Run) {
     const project = this.hub.projects.get(run.projectId);
     const slug = project?.slug ?? '';
-    const { report: _r, ...rest } = run;
+    const { report, expectations, ...rest } = run;
     return {
       ...rest,
+      expectations: { items: expectations.items.length },
+      /** The frozen verdict's value (null while the run is active, or for runs stopped before verdicts existed). */
+      verdict: (report as RunReport | null)?.verdict?.verdict ?? null,
       counts: this.counts(run),
       urls: { mockPrefix: `/run/${run.key}/mock/${slug}`, hookPrefix: `/run/${run.key}/hook/${slug}`, smtpUsername: `${slug}+${run.key}` },
       header: { 'X-Hub-Run': run.key },

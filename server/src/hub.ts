@@ -32,10 +32,13 @@ import type { LlmMockService } from './llmmocks/service.js';
 import type { AutoReplyService } from './autoreplies/service.js';
 import type { PersonaService } from './personas/service.js';
 import type { PushService } from './push/service.js';
+import type { NafathService } from './nafath/service.js';
+import type { EinvoiceService } from './einvoice/service.js';
 import type { StoryboardService, WalkthroughService } from './storyboards/types.js';
 import type { RecordingService } from './storyboards/recordings.js';
 import type { FeatureService } from './features/service.js';
 import type { AccessService } from './access/service.js';
+import type { ContractService } from './contracts/service.js';
 
 /** Everything route handlers and services need, wired once at startup. */
 export interface Hub {
@@ -61,6 +64,8 @@ export interface Hub {
   /** Webhook endpoints, templates and sequences (Phase 3). */
   webhooks: WebhookRepo;
   webhookService: WebhookService;
+  /** OpenAPI contracts (C1): imported specs (api_specs), spec → mocks, compiled lookups for the contract checks. */
+  contracts: ContractService;
   /** Test runs: isolation of parallel test workers. */
   runs: RunService;
   /** Login providers: fake OAuth 2.0 / OpenID Connect identity providers (/auth/<project>/<provider>/…). */
@@ -89,6 +94,10 @@ export interface Hub {
   personas: PersonaService;
   /** Push notifications: fake FCM HTTP v1 (/push/<project>/<instance>/…) and APNs (HTTP/2 listener), devices, inbox, faults. */
   push: PushService;
+  /** Fake Nafath (B5): the Saudi national SSO's MFA API (/nafath/<project>/<instance>/…), instances, requests, faults. */
+  nafath: NafathService;
+  /** Fake ZATCA Fatoora (B6): e-invoicing onboarding, reporting and clearance (/einvoice/<project>/<instance>/…), CSIDs, chains, invoices, faults. */
+  einvoice: EinvoiceService;
   /** Storyboards: login recipes, data sets, storyboards, page snapshots, bundles (docs/design/storyboards.md). */
   storyboards?: StoryboardService;
   /** Walkthroughs: one human run through a storyboard (steps, screenshots, sign-off). */

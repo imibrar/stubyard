@@ -59,11 +59,16 @@ import { StoryboardServiceImpl } from './storyboards/service.js';
 import { registerStoryboardExport } from './storyboards/export.js';
 import { WalkthroughServiceImpl } from './storyboards/walkthroughs.js';
 import { RecordingService } from './storyboards/recordings.js';
+import { ContractService } from './contracts/service.js';
 import { FeatureService } from './features/service.js';
 import { registerFeatureExport } from './features/export.js';
 import { PushService } from './push/service.js';
 import { registerPushExport } from './push/export.js';
+import { registerEinvoiceExport } from './einvoice/export.js';
+import { EinvoiceService } from './einvoice/service.js';
 import { startApnsServer, type ApnsListener } from './push/apns-server.js';
+import { NafathService } from './nafath/service.js';
+import { registerNafathExport } from './nafath/export.js';
 import { AccessService, authWarnings } from './access/service.js';
 import { SqliteAuthStore } from './access/store.js';
 import { PgAuthStore } from './access/pg-store.js';
@@ -134,6 +139,7 @@ export function createHub(config: Config, opts: HubOptions = {}): Hub {
   hub.simulator.extensions.apiMocks = createApiMockHandler(hub);
   hub.webhooks = new WebhookRepo(db);
   hub.webhookService = new WebhookService(hub);
+  hub.contracts = new ContractService(hub);
   hub.runs = new RunService(hub);
   hub.schedules = new ScheduleService(hub);
   hub.payments = new PaymentService(hub);
@@ -159,6 +165,19 @@ export function createHub(config: Config, opts: HubOptions = {}): Hub {
   registerPersonaExport();
   hub.push = new PushService(hub);
   registerPushExport();
+  hub.einvoice = EinvoiceService.fromHub(hub);
+  registerEinvoiceExport();
+  hub.nafath = new NafathService({
+    db,
+    users,
+    publish: (projectId, data) => hub.bus.publish({ type: 'nafath.changed', projectId, data }),
+    now: (projectId, runId) => hub.clock.now(projectId, 'auth', runId),
+    issuer: (i) => {
+      const p = hub.projects.get(i.projectId);
+      return p ? `${hostHttpBase(config)}/nafath/${p.slug}/${i.slug}` : undefined;
+    },
+  });
+  registerNafathExport();
   hub.storyboards = new StoryboardServiceImpl(hub);
   registerStoryboardExport();
   hub.recordings = new RecordingService(hub);

@@ -4,6 +4,7 @@ import { api } from '../api';
 import { useDebounced, useFetch, useHubEvents } from '../hooks';
 import { createPaymentInstance, payBase, QUICK_OUTCOMES, type PaymentInstance, type PaymentReference } from '../paymentsApi';
 import { useGate } from '../auth';
+import { useModules } from '../modules';
 import { Icon } from './people';
 import { PaymentRulesPanel } from './PaymentRules';
 import { CopyUrl, DetailHead, InstanceRow, providersPath, SectionTabs, useSection } from './providerLayout';
@@ -68,6 +69,7 @@ export function PaymentsCategory({ ctx, def, instance, pathFor }: { ctx: PanelCt
   const { slug, payments } = ctx;
   const nav = useNavigate();
   const gateAdd = useGate(slug)('project.providers');
+  const { gatewayOn } = useModules();
   const { instances, error, reference, reload } = payments;
   const linkTo = pathFor ?? ((i?: string) => providersPath(slug, CATEGORY, i));
   const intro = (
@@ -97,7 +99,7 @@ export function PaymentsCategory({ ctx, def, instance, pathFor }: { ctx: PanelCt
             <p className="prov-empty-text">{def.emptyText}</p>
             <div className="chips prov-empty-presets">
               {(reference?.presets ?? [])
-                .filter((p) => p.available)
+                .filter((p) => p.available && gatewayOn(p.id))
                 .map((p) => (
                   <button key={p.id} className="chip" title={gateAdd.title ?? p.description} disabled={gateAdd.disabled} onClick={() => ctx.add(def.id, p.id)}>
                     <Icon name="plus" size={12} /> {p.name}
@@ -132,6 +134,7 @@ export function PaymentsCategory({ ctx, def, instance, pathFor }: { ctx: PanelCt
                 title={p.name}
                 status={
                   <>
+                    {!gatewayOn(p.preset) && <Badge title="Hidden by this project's modules">hidden</Badge>}
                     {p.activeRules > 0 && <Badge kind="warn">{p.activeRules} rule{p.activeRules > 1 ? 's' : ''}</Badge>}
                     {!p.enabled && <Badge kind="bad">disabled</Badge>}
                     {p.problems.length > 0 && p.enabled && <Badge kind="warn" title={p.problems.join(' · ')}>!</Badge>}

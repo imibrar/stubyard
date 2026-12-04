@@ -42,9 +42,13 @@ configured with (`STUBYARD_HOST_HTTP_PORT` / `STUBYARD_HOST_HTTPS_PORT`, see sec
 | Webhooks: receive with JSON Schema checks, send signed (HMAC/Stripe) templates, sequences, replay | ✅ Available | §G |
 | Email API providers (SendGrid, Mailgun, Amazon SES, Resend, Postmark, Brevo, Mailjet, Mailchimp Transactional, Generic) with event webhooks | ✅ Available | §H |
 | API mocks with live scenarios (`/mock/<project>/api/...`) | ✅ Available | §J |
+| OpenAPI contracts: import a spec as mocks; check requests, your app's responses and calls to the Stripe, PayPal, Moyasar and Twilio fakes against it (report or strict); issues per run | ✅ Available | §AH |
+| E-invoicing: fake ZATCA Fatoora (onboarding with OTP, CSR and CSIDs; reporting and clearance; ZATCA rule checks with codes; ICV / PIH chains per EGS unit; integration lint; faults; signed samples) | ✅ Available | §AI |
+| Nafath: fake Saudi national SSO (MFA API on the real paths, three-number approval on the dashboard, extension, MCP or SDK, signed callbacks with a JWK set, faults, host mode); national ID / Iqama and identity claims on test users | ✅ Available | §AJ |
 | Export / import project configuration | ✅ Available | §K |
 | Automatic retention (7 days / 500 MB), auto-reset, reset all rules, factory reset | ✅ Available | §L |
 | Test runs: isolated rules, mock scenarios, messages and minted users per parallel test worker | ✅ Available | §N |
+| Run expectations and verdict: declared items plus default checks, pass / fail / pending with evidence, CI gate, JUnit | ✅ Available | §N.7 |
 | Login providers: Google, Microsoft, GitHub, Facebook, LinkedIn, Apple, X, Discord, GitLab, Slack, generic OIDC | ✅ Available | §O |
 | Twilio Verify / Vonage Verify (stubyard generates and checks codes) | ✅ Available | §P |
 | Inbound email: test users reply by email (SendGrid Inbound Parse, Mailgun routes, SES, generic) | ✅ Available | §Q |
@@ -252,6 +256,7 @@ curl -s -X PATCH http://localhost:4000/api/projects/hyper -H 'content-type: appl
 
 - Slug: lowercase letters, digits and dashes. It is derived from the name if omitted, and cannot be changed later.
 - Creating a project whose slug already exists returns **409**.
+- `settings.modules` picks which feature areas the dashboard shows for the project (default: everything). See §AK.
 
 ---
 
@@ -274,6 +279,8 @@ curl -s -X DELETE http://localhost:4000/api/projects/hyper/users/<userId>
 - Generated users look like `admin@hyper.test` / `+923000000001` and `customer1@hyper.test` / `+923000000002`.
 - Emails are lowercased. Phone numbers are normalized to `+<digits>`, so `0092 300-111 2233` becomes `+923001112233`.
 - Using an address that another user in the same project already has returns **409**.
+- Users can have a `nationalId` (Saudi national ID or Iqama number) and `identity` attributes for fake Nafath; generated
+  users get a national ID. See §AJ.8.
 
 ---
 
@@ -418,7 +425,8 @@ curl -s http://localhost:4000/api/logs/<logId>                      # full entry
 ```
 
 Filters: `project` (slug or `none`), `direction` (`inbound`|`outbound`), `protocol` (`http`|`smtp`), `outcome`,
-`status` (HTTP/SMTP code), `q` (searches URL, bodies, errors), `limit`, `before` (log id).
+`status` (HTTP/SMTP code), `q` (searches URL, bodies, errors), `limit`, `before` (log id), `contract`
+(`checked`|`issues`|`error`|`warn`: OpenAPI contract results, §AH).
 
 | `outcome` | Meaning |
 |---|---|
@@ -503,7 +511,8 @@ Errors return `{"error": "<message>"}` with an HTTP status: `400` invalid input,
 
 - Users have a **role** (any text: `admin`, `sales`, `support`, `customer`, `driver`…), an optional **test password**
   (default from project settings, `Password123!`), and can be **pinned** in the dashboard (shown in the Inbox sub-nav and as latest-code cards on the Overview; keys 1–9 open them).
-- Anywhere the API takes a user, you can pass an **id, email, phone, exact name or role** (`admin` = first admin):
+- Anywhere the API takes a user, you can pass an **id, email, national ID, phone, exact name or role** (`admin` = first
+  admin). A 10-digit national ID (§AJ.8) is tried before the phone lookup:
 
 ```bash
 curl -s http://localhost:4000/api/projects/hyper/users/admin                       # one user + inbox counts + latest code
@@ -727,7 +736,7 @@ Tools: `list_projects`, `list_test_users`, `get_latest_code`, `wait_for_message`
 | Webhooks (§G) | `list_webhooks` (endpoints with recent hits, templates, sequences), `send_webhook` (template name/id, `as_user`, `data`), `run_webhook_sequence` |
 | API mocks (§J) | `list_api_mocks`, `set_mock_scenario` (`mock`, `scenario`) |
 | Providers | `list_providers` (instances with config and base URLs from this machine / from containers / SMTP username), `set_provider_config` (merges `config`, e.g. `statusCallbackUrl`, `inboundUrl`, `eventWebhookUrl`; `enabled`, `is_default`, `name`), `list_wa_templates`, `create_wa_template`, `set_wa_template_status` (WhatsApp templates; status change sends the vendor's webhook) |
-| Project setup | `create_project` (`name`, `slug`, `roles: [{role,count}]`, `admins`, `customers` → project + users), `generate_users`, `export_project` (`include_secrets`) |
+| Project setup | `create_project` (`name`, `slug`, `roles: [{role,count}]`, `admins`, `customers`, `modules` (§AK) → project + users), `generate_users`, `export_project` (`include_secrets`) |
 | Authenticator (§7) | `add_authenticator` (`user`, `label`, `secret` base32 **or** `otpauth` link; optional `issuer`, `account`, `algorithm`, `digits`, `period`, `run`) → key (no secret), linked user and current `code` / `nextCode` / `remaining`. The same label on the same user is replaced (`status: updated`) |
 | Payment gateways (§Z) | `list_payment_gateways` (gateway preset ids with config fields + the project's instances with their env vars), `create_payment_instance` (`gateway` preset id, `name`, `slug`, `webhook_url`, `default_outcome`, `config`) → instance, URLs and `connect.env` (the env vars the Connect panel shows) |
 | Webhook endpoints (§G) | `create_webhook_endpoint` (`path`, `name`, `method`, `schema`, `response {status, headers, body, delayMs, rejectInvalid}`) → endpoint, `url` and `urls.fromContainers` |
@@ -810,6 +819,7 @@ in every item), and formats `uuid`, `email`, `date-time`, `date`, `uri` when obv
 | `headers` | Object; values may contain variables |
 | `bodyTemplate` | Text; usually JSON. `content-type: application/json` is added when the body looks like JSON. |
 | `signing` | See below |
+| `contract` | `{spec, operation?}` or `null`: the OpenAPI spec (and operation) your app's answer is checked against (§AH.6) |
 
 #### Variables
 
@@ -1204,6 +1214,9 @@ skipped (for example `path differs`, `method is POST`, `header "x-tenant" missin
 Dashboard: **API mocks** in the project's Simulate group (and in the Ctrl-K palette). It has the list in priority order, a
 scenario switcher per mock, a copy-URL button, hit counts, recent hits (click a hit to open the log entry) and an editor.
 
+**From an OpenAPI spec:** import an OpenAPI 3.0 / 3.1 document to create one mock per operation and to check the
+requests against the spec (report or strict mode). See §AH.
+
 ---
 
 ### Export / import (§K) a project configuration
@@ -1219,8 +1232,9 @@ curl -s -X POST http://localhost:4000/api/projects/import -H 'content-type: appl
 ```
 
 - The file contains the project's name, description and settings, plus test users (roles, passwords, pins, opt-outs, notes),
-  provider instances (including `config`), user and instance rules, API mocks, and **only with `secrets=1`**
-  the authenticator (TOTP) keys. Messages, emails, logs and hit counters are **not** included.
+  provider instances (including `config`), user and instance rules, API mocks, OpenAPI specs (§AH, with their documents and
+  the mocks' links to them), e-invoicing instances and fault rules (§AI.15), and **only with `secrets=1`**
+  the authenticator (TOTP) keys (and the fake ZATCA CA keys with the production CSIDs). Messages, emails, logs and hit counters are **not** included.
 - `mode: "create"` (default) creates a new project. It uses `slug` from the request or from the file, and returns 409 if
   that slug is already taken. `mode: "replace"` overwrites the configuration of the existing project `slug`. Every
   section present in the file replaces the project's rows for that section. Sections missing from the file are left
@@ -1498,6 +1512,8 @@ Report:
 ```
 
 `problems` are traffic entries with outcome `unmatched`, `invalid`, `internal_error` or `network_error`.
+When the run has contract-checked traffic (§AH), the report also has
+`contract: {checked, withIssues, error, warn}` (log entries by worst level).
 
 **Lifecycle:** the maintenance pass stops runs past `expiresAt` and purges stopped runs older than
 `STUBYARD_RUN_RETENTION_HOURS` (default 24). Project reset and factory reset remove all runs. Export skips run users,
@@ -1508,6 +1524,9 @@ rules and keys.
 New tools: `start_run`, `mint_test_user`, `stop_run`, `get_run_report`. These tools take an optional `run` argument:
 `wait_for_message`, `get_messages`, `get_latest_code`, `set_user_scenario`, `set_provider_rule`, `get_traffic`,
 `get_2fa_code` and `set_mock_scenario`.
+
+Expectations and verdicts (§N.7): `check_run`, `set_run_expectations`; `start_run` takes `expectations` and
+`stop_run` takes `settle_seconds`.
 
 ### N.6 Recipe: Playwright with parallel workers
 
@@ -1534,6 +1553,225 @@ await fetch(`${HUB}/api/projects/hyper/users/customer/rules?run=${key}`, {
 await fetch(`${HUB}/api/projects/hyper/runs/${key}/stop?purge=1`, { method: 'POST' });
 ```
 
+### N.7 Run expectations and verdicts
+
+A run can say what the test **should cause**: "one SMS with an OTP to the customer", "one paid payment of 150.00 SAR",
+"the app answered the payment webhook with 2xx". stubyard checks these **expectations** against the run's own data
+(messages, traffic, payments, schedules) and gives one answer: the **verdict**, `pass`, `fail` or `pending`, with a
+message and evidence links per item.
+
+Next to the declared items, seven **default checks** look for anything unexpected (eight in a project that uses
+OpenAPI contracts). They are on unless turned off:
+
+| Default check | Fails on |
+|---|---|
+| `providerCalls` | Calls from the app to stubyard (inbound) that were `unmatched`, `invalid`, `rejected` or `internal_error`. Forced errors and requests a rule refused on purpose do not count. |
+| `appCallbacks` | Calls from stubyard to the app (outbound) that the app rejected (≥400) or that failed on the network. A failure fixed by a later retry of the same event is a `warn`. |
+| `lintErrors` | Messages with an error-level content check (§U), or payments with lint level error. |
+| `duplicateMessages` | Messages flagged as a duplicate, or two outbound messages with the same channel, recipient, subject and text. |
+| `unassignedMessages` | Run messages that reached no test user. |
+| `failedMessages` | Failed, rejected, bounced or timed-out messages that no rule caused. |
+| `pendingWork` | Run schedules still pending or messages still scheduled: `pending` while the run is active, `warn` at stop. |
+| `contractErrors` | Requests or responses of the run with an error-level OpenAPI contract issue (§AH). Only listed when the project has a spec whose mode is not `off`, or the run has contract-checked traffic. |
+
+So a run with no declared items still has a useful verdict.
+
+**When to declare expectations:** whenever a test drives the app and the result shows up in stubyard (a message, a
+callback, a payment). Declare them when the run starts (or before the test acts), then check the verdict once the test
+is done, before you stop the run.
+
+#### Worked example (MCP)
+
+1. Start the run with its expectations:
+
+   ```json
+   start_run {
+     "project": "hyper", "key": "w1", "replace": true, "users": [{ "role": "customer" }],
+     "expectations": [
+       { "kind": "message", "channel": "sms", "to": "customer", "otp": true, "count": 1, "name": "login OTP" },
+       { "kind": "payment", "gateway": "moyasar", "status": "paid", "amount": "150.00", "currency": "SAR" },
+       { "kind": "webhook", "source": "payment", "status": "2xx", "count": { "min": 1 } }
+     ]
+   }
+   ```
+
+2. Drive the app with the run's minted user (log in, read the code with `get_latest_code {run: "w1"}`, pay).
+3. Check the run:
+
+   ```json
+   check_run { "project": "hyper", "run": "w1", "wait_seconds": 10 }
+   ```
+
+4. Read the answer. When `verdict` is `fail`, look at the items with `status: "fail"`: `message` says what was
+   counted and what was expected, `evidence` links the messages, log entries, payments or schedules behind it.
+
+   ```json
+   { "run": { "id": "…", "key": "w1", "status": "active", "startedAt": "…", "stoppedAt": null },
+     "verdict": "fail",
+     "summary": "1 of 10 checks failed: 2 SMS to Customer 1 (w1) with an OTP (expected exactly 1)",
+     "counts": { "pass": 9, "fail": 1, "warn": 0, "pending": 0 },
+     "items": [
+       { "id": "e1", "name": "login OTP", "kind": "message", "source": "declared", "status": "fail",
+         "expected": "exactly 1", "actual": 2,
+         "message": "2 SMS to Customer 1 (w1) with an OTP (expected exactly 1)",
+         "evidence": [{ "type": "message", "id": "…", "summary": "SMS to +923009123456 · delivered · \"Your code is 482913\"", "url": "/api/messages/…" }] },
+       { "id": "default:duplicateMessages", "name": "No duplicate messages", "kind": "message", "source": "default",
+         "status": "pass", "expected": "none", "actual": 0, "message": "No duplicate messages", "evidence": [] }
+     ],
+     "evaluatedAt": "…", "frozen": false, "notes": [] }
+   ```
+
+5. Stop the run: `stop_run {project, run: "w1", settle_seconds: 10}`. The verdict is frozen into the report.
+
+Declared items have ids `e1`…`eN` in order; default checks have ids `default:<name>`. Each item lists at most 20
+evidence entries; `more` holds the rest of the count.
+
+#### Item kinds
+
+Every item has a `kind` plus selector fields. All selector fields are optional; an item matches the run's entries that
+meet every field given.
+
+| Kind | Matches | Selector fields |
+|---|---|---|
+| `message` | Run messages (outbound unless `direction` says otherwise) | `channel` (`email`, `sms`, `whatsapp`), `direction` (`inbound`, `outbound`), `to` (test user name, role, email or phone, inside the run, or a plain address), `unassigned: true`, `otp` (`true`, `false` or the exact code), `contains` (a string or up to 10; all must appear in subject + text, case-insensitive), `subject` (contains), `template`, `status` (one or a list), `rule` (`true`: caused by a rule) |
+| `payment` | Run payments | `gateway`, `status` (`created`, `pending`, `requires_action`, `authorized`, `paid`, `failed`, `cancelled`, `expired`, `partially_refunded`, `refunded`; one or a list), `amount` (major units, `"150.00"` or `150`), `currency` (3 letters), `user`, `reference` |
+| `webhook` | Calls from stubyard to the app (outbound traffic) | `url` (contains), `source` (`payment`, `template`, `sequence`, `status_callback`, `email_event`, `inbound`, `verify`, `any`), `event` (the event, template, sequence or status name), `status` |
+| `provider_call` | Calls from the app to stubyard (inbound traffic, not `/hook/`) | `instance`, `method`, `path` (contains), `status`, `outcome` |
+| `traffic` | Any run traffic entry | `direction`, `protocol`, `outcome`, `status`, `url` (contains) |
+| `lint` | Run messages and payments with content-check findings | `source` (`messages`, `payments`, `all`), `severity` (the minimum lint level: `error` (default), `warn`, `info`), `check` (one check name) |
+| `contract` | Run traffic with an OpenAPI contract issue (§AH) | `spec` (spec name), `subject` (`mock-request`, `app-response`, `provider-request`), `check` (one check id, e.g. `contract.body`), `minLevel` (`error` (default) or `warn`) |
+
+`status` on `webhook`, `provider_call` and `traffic` is an HTTP status: a number, `"2xx"` … `"5xx"`, `"error"` (no
+response), or a list of these. `outcome` is one or a list of `pending`, `ok`, `unmatched`, `invalid`, `rejected`,
+`forced_error`, `internal_error`, `network_error`.
+
+Fields every item can have:
+
+| Field | Meaning |
+|---|---|
+| `name` | Label in the verdict, JUnit and dashboard (at most 120 characters). Default: built from the item, e.g. "exactly 1 SMS to customer with an OTP". |
+| `count` | How many entries must match (forms below). Default: at least 1. |
+| `each` | A second selector of the same kind that **every** matched entry must meet, e.g. `"each": {"status": "delivered"}`. |
+| `severity` | `fail` (default) or `warn`: a `warn` item that is not met shows up but does not fail the verdict. Not on `lint` items, where `severity` is the lint level. |
+| `since` | ISO date-time: only entries from that time on are counted. |
+
+Count forms:
+
+| `count` | Means |
+|---|---|
+| left out | at least 1 (`contract` items: none) |
+| `2` | exactly 2 |
+| `0` or `{ "max": 0 }` | none |
+| `{ "min": 1 }` | at least 1 |
+| `{ "max": 3 }` | at most 3 |
+| `{ "min": 1, "max": 3 }` | 1 to 3 |
+
+**Expected failures.** An item that names a failure (a message `status` of `failed`, `rejected`, `bounced`, `timeout`,
+`undelivered` or `dropped`; an HTTP `status` of 400 or more, `4xx`, `5xx` or `error`; an `outcome` other than `ok` or
+`pending`; a `lint` or `contract` item that allows one or more) takes the entries it matches out of the default checks. A test that
+forces an SMS to fail and declares `{"kind": "message", "channel": "sms", "status": "failed", "count": 1}` does not
+also fail `failedMessages`.
+
+**The document.** Expectations are stored per run as `{items, defaults}`:
+
+- `items`: at most 50 per run.
+- `defaults`: `true` (all on, the default), `false` (all off), or an object that turns single checks off, e.g.
+  `{"duplicateMessages": false}`.
+- A bare array is shorthand for `{items: [...]}`.
+- Unknown fields are refused. A bad document answers `400` with the path of each problem:
+  `{"error": "Invalid expectations: items.0.count: …", "details": {"issues": [{"path": "items.0.count", "message": "…"}]}}`.
+  Nothing is saved on a 400.
+
+#### Statuses, settle and freezing
+
+| Item status | Meaning |
+|---|---|
+| `pass` | Count and `each` are met. |
+| `fail` | Not met (and the item's severity is `fail`). |
+| `warn` | Not met, but the item's severity is `warn`; or `appCallbacks` passed only after a retry; or queued work was left at stop. |
+| `pending` | Active run only: too few entries (or `each` not met yet) while the run still has queued work (pending schedules or scheduled messages). |
+
+The verdict is `fail` when any item fails, else `pending` when any item is pending, else `pass`. Warnings do not fail
+it. A stopped run is only `pass` or `fail`: its pending items become `warn`.
+
+- **Settle.** `settle=<seconds>` (MCP `wait_seconds` / `settle_seconds`, SDK `settleSeconds`) first waits until the
+  run has no pending schedules and no scheduled messages, for at most that many seconds (60 at most). Use it when the
+  app's last action starts a delayed delivery (a delivery report, a scheduled webhook).
+- **Frozen at stop.** `POST …/stop` evaluates the verdict and freezes it in the report (`frozen: true`). Later
+  reads of a stopped run return that frozen verdict, even after `stop?purge=1`. Pass `settle` to the stop so queued
+  work finishes before the freeze; without it, work still queued is cancelled and `pendingWork` is a `warn`.
+- **Purge.** An ad-hoc check (`POST …/verdict` with other expectations) needs the run's data: once a run that had
+  data is purged, it answers `409`.
+- **Notes.** `notes` lists limits of the evaluation, e.g. "Only the first 5000 messages of the run were checked", or
+  "Evaluated now: this run was stopped before verdicts were frozen in run reports" for runs from older versions.
+
+#### API
+
+| Call | Effect |
+|---|---|
+| `POST /api/projects/hyper/runs` `{…, expectations}` | Start a run with its expectations (array or `{items, defaults}`). |
+| `PATCH …/runs/w1` `{expectations}` | Replace them (active runs only; `409` once stopped). |
+| `GET …/runs/w1/expectations` | The saved document `{items, defaults}`. |
+| `PUT …/runs/w1/expectations` | Replace the document. `?append=1` adds the items and overlays the given defaults. `409` once the run is stopped. |
+| `GET …/runs/w1/verdict` | The verdict: live on an active run, frozen on a stopped one. `?settle=<seconds>` waits for queued work first. `?assert=1` answers `422` (same body) unless the verdict is `pass`. `?format=junit` answers JUnit XML. |
+| `POST …/runs/w1/verdict` `{items?, defaults?, settle?}` or a bare array | Evaluate other expectations ad hoc; nothing is saved. Takes the same `settle`, `assert` and `format` query parameters. |
+| `GET …/runs/w1/report.junit.xml` (alias `…/junit`) | The verdict as JUnit XML. `?download=1` sends it as `stubyard-run-<key>.junit.xml`. `?settle=` as above. |
+| `POST …/runs/w1/stop?settle=<seconds>` | Waits for queued work (60 s at most), then stops. The answer adds `verdictUrl` and `junitUrl` next to `reportHtmlUrl`. |
+
+The run view (`GET …/runs`, `GET …/runs/w1`) has `expectations: {items: <count>}` and `verdict` (the frozen value,
+`null` while the run is active).
+
+JUnit: one `<testsuite>` per run, one `<testcase>` per item. A failed item has a `<failure>` with the message and
+evidence lines; a pending item is `<skipped>`; a warn item passes with a `<system-out>` note.
+
+CI gate in one line (exit code 22 from curl `-f` on the `422`):
+
+```bash
+curl -fsS "http://localhost:4000/api/projects/hyper/runs/w1/verdict?settle=10&assert=1" > verdict.json
+```
+
+See [CI.md](CI.md) for publishing the JUnit file in CI.
+
+#### MCP
+
+| Tool | Input |
+|---|---|
+| `start_run` | `expectations`: the items (array). The default checks stay on. |
+| `set_run_expectations` | `project`, `run`, `items`, `defaults` (`true`, `false` or `{"<name>": false}`), `append` |
+| `check_run` | `project`, `run`, `expectations` (evaluated ad hoc instead of the saved ones, nothing saved), `wait_seconds` (max 60), `junit: true` (JUnit XML) |
+| `stop_run` | `settle_seconds` (max 60): wait for queued work before the freeze |
+
+#### `@stubyard/client`
+
+```ts
+import fs from 'node:fs';
+import { startRun } from '@stubyard/client/runs';
+
+const run = await startRun({
+  project: 'hyper', key: 'w1', replace: true, users: [{ role: 'customer' }],
+  expectations: [{ kind: 'message', channel: 'email', to: 'customer', otp: true, count: 1 }],
+});
+// … drive the app …
+await run.setExpectations([{ kind: 'webhook', source: 'payment', status: '2xx' }], { append: true });
+await run.assertPass({ settleSeconds: 10 });      // throws an Error listing every failed / pending item
+fs.writeFileSync('stubyard-junit.xml', await run.junit());
+await run.stop({ settleSeconds: 10 });
+```
+
+Handle methods: `expectations()`, `setExpectations(doc, {append?})`, `verdict({settleSeconds?, expectations?})`,
+`assertPass({settleSeconds?, expectations?})`, `junit({settleSeconds?})`, `stop({purge?, settleSeconds?})`. Without a
+handle: `getRunVerdict({project, run, …})`, `assertRunPass({project, run, …})`, `stopRun({project, run, purge?, settleSeconds?})`.
+
+#### Walkthroughs linked to a run
+
+An agent walkthrough (§AF.11) whose browser traffic went through a run can store that run's verdict:
+`finish_walkthrough {project, walkthrough, run: "w1"}` (REST: `POST …/walkthroughs/:id/finish` with `run`). The
+verdict (live while the run is active, frozen once stopped) is saved on the walkthrough as
+`runCheck: {runId, key, verdict, summary, failed: [{id, message}]}`, shown in the walkthrough drawer and in its summary
+(JSON and HTML). Over MCP, when you give no `verdict`, a failing run verdict makes the walkthrough verdict `fail`; an
+explicit verdict always wins. An unknown run answers `404` and leaves the walkthrough active. Declare the expectations
+first (`start_run expectations` or `set_run_expectations`).
+
 ### Rules for agents (runs)
 
 - Running tests in parallel against one project? Start one run per worker and use **its** minted users; never share a
@@ -1541,6 +1779,8 @@ await fetch(`${HUB}/api/projects/hyper/runs/${key}/stop?purge=1`, { method: 'POS
 - Pass `run` to every wait / rule / mock-scenario call of that worker.
 - Use `replace: true` when (re)starting a worker so a crashed previous run does not block the key.
 - Stop runs at the end (`stop?purge=1` keeps the report but frees the data); TTL expiry is only the safety net.
+- Declare what the test should cause (`start_run expectations` or `set_run_expectations`), and call `check_run`
+  before `stop_run`. Stop with `settle_seconds` when deliveries may still be queued.
 
 ## O. Login providers (fake OAuth 2.0 / OpenID Connect)
 
@@ -2783,14 +3023,15 @@ A signed amount added to **stubyard's own clock** for one feature (your app's cl
 | Feature | What moves |
 |---|---|
 | totp | Authenticator codes (GET …/authenticators, …/authenticators/code, …/authenticators/:id/code). serverTime stays real; response adds offsetMs. |
-| auth | Login providers: id_token iat/exp/auth_time; expiry of codes, refresh tokens, access tokens, pending logins; expiry checks for code exchange, refresh, userinfo, introspection. |
+| auth | Login providers: id_token iat/exp/auth_time; expiry of codes, refresh tokens, access tokens, pending logins; expiry checks for code exchange, refresh, userinfo, introspection. Fake Nafath (§AJ.13): transaction expiry, decision time, token iat/exp, `statusLagMs` and the wrong-number cooldown. |
 | verify | Twilio Verify / Vonage Verify: expiry when a code is **checked** (stored expiry and expire job stay real). |
 | webhooks | Signed timestamp (Stripe t=, Svix / Standard Webhooks, …) of sent webhooks, sequences and re-signed replays. |
 | mocks | API mocks: `{{now}}` and `{{timestamp}}` in mock responses (run override via `/run/<key>/` or `X-Hub-Run`). |
+| einvoice | Fake ZATCA (§AI): dashboard OTP expiry, production CSID expiry (project offset), the BR-KSA-04 issue-date check and the 24-hour duplicate window. |
 
 Not shifted: message timestamps, storage presigned-URL expiry, the job scheduler, retention.
 
-- `auth` now also shifts `iat` (and Microsoft `nbf`) inside access-token JWTs of the `oidc` and `microsoft` presets, so iat/exp stay consistent. `features` in `GET …/time` is `["totp","auth","verify","webhooks","mocks"]`.
+- `auth` now also shifts `iat` (and Microsoft `nbf`) inside access-token JWTs of the `oidc` and `microsoft` presets, so iat/exp stay consistent. `features` in `GET …/time` is `["totp","auth","verify","webhooks","mocks","einvoice"]`.
 
 Offsets: strings "+2h", "-90s", "1d", "1h30m", "5min", "500ms" (units ms, s, m/min, h, d, w, y; signs and combinations allowed); numbers are **milliseconds**; 0 / null / "" clears; limit ±10 years; bare "90" → 400.
 
@@ -5615,7 +5856,7 @@ Connect once (`claude mcp add --transport http stubyard http://localhost:4000/mc
 
 | Area | Tools |
 |---|---|
-| Project | `set_app_origins {project, origins, roles?, email_domain?, default_password?}`, `upsert_test_user {project, email, name, role, phone?, password?, notes?}`, `list_authenticators` (labels and linked users, no secrets) |
+| Project | `set_app_origins {project, origins, roles?, email_domain?, default_password?}`, `upsert_test_user {project, email, name, role, phone?, password?, notes?, national_id?}`, `list_authenticators` (labels and linked users, no secrets) |
 | Login recipes | `upsert_login_recipe {project, recipe}`, `list_login_recipes`, `delete_login_recipe {project, role, force?}` |
 | Data sets | `upsert_data_set {project, dataSet}`, `patch_data_set_entries {project, slug, upsert?, remove?, name?, description?, match?}`, `list_data_sets {project, url?}`, `get_data_set`, `delete_data_set {project, slug, force?}`, `preview_data_set {project, slug, storyboard?, actor?}` |
 | Page snapshots | `save_page_snapshot {project, url, urlPattern?, title?, formId?, fields, note?}` (a `/path` URL gets the first app origin), `list_page_snapshots`, `get_page_snapshot`, `data_set_from_snapshot {project, snapshot, slug, name, values?, include?}` |
@@ -6062,3 +6303,1383 @@ deleting.
   `POST /api/projects/import` accepts bodies up to about 330 MB (the 200 MB image cap as base64 plus 64 MB), not the
   app-wide 25 MB limit of other routes.
 - A project reset keeps the board (it is plan, not test data), like storyboards. Deleting the project deletes it.
+
+---
+
+## AH. OpenAPI contracts (import a spec, check traffic against it)
+
+Import an OpenAPI 3.0 or 3.1 document and stubyard does two things with it:
+
+- **Mocks.** It creates one API mock (§J) per operation, with a scenario per declared response code and example
+  bodies.
+- **Checks.** It checks traffic against the spec. These are **contract checks**: a request with a wrong body, a
+  missing parameter or an endpoint the spec does not have is recorded as an issue on its traffic log entry. In strict
+  mode the request also gets a `400` instead of the mock's answer.
+
+Three kinds of traffic are checked:
+
+| Subject | What is checked | Against |
+|---|---|---|
+| `mock-request` | Your app's requests to `/mock/<project>/api/...` | A spec with role `mock` whose `prefix` covers the path |
+| `app-response` | Your app's answers to stubyard's calls (webhook templates, payment webhooks, callbacks) | A spec with role `app`, matched by URL, or the template's `contract` |
+| `provider-request` | Your app's requests to a built-in fake (Stripe, PayPal, Moyasar, Twilio) | stubyard's own contract for that provider, when the instance's `config.contract` is on |
+
+### AH.1 Recipe: import, run the tests, read the issues, fix
+
+1. Import the spec. The answer lists the mocks it created. `list_api_specs` gives `mockBaseUrl`, the base URL your
+   app should use:
+
+   ```json
+   import_openapi { "project": "hyper", "name": "crm", "prefix": "/crm", "text": "<the openapi.yaml text>" }
+   ```
+
+   ```bash
+   curl -s -X POST http://localhost:4000/api/projects/hyper/contracts/specs -H 'content-type: application/json' \
+     -d "$(jq -n --rawfile spec openapi.yaml '{spec: $spec, name: "crm", prefix: "/crm"}')"
+   # → 201 {spec, dryRun: false, unchanged: false, created: [{id, name, method, path, specOperation}], updated: [], kept: [], removed: [], warnings: []}
+   ```
+
+   Pass `dry_run: true` (REST `dryRun`) first to preview the mocks without writing anything.
+2. Point the app at `http://localhost:4000/mock/hyper/api/crm`. The spec's `servers` are not used for mocks.
+3. Run the tests in a test run (§N) so the issues can be read per run: `start_run {project, key: "w1"}`, then send
+   `X-Hub-Run: w1` (or use the `/run/w1/…` URL prefix).
+4. Read the issues of that run:
+
+   ```json
+   get_contract_issues { "project": "hyper", "run": "w1" }
+   ```
+
+   ```json
+   { "project": "hyper", "run": "w1", "checked": 14, "withIssues": 2, "error": 1, "warn": 1, "info": 0,
+     "byCheck": [{ "check": "contract.body", "label": "Body does not match the schema", "count": 1 }, …],
+     "bySource": [{ "spec": "crm", "provider": null, "checked": 14, "withIssues": 2 }],
+     "violations": [
+       { "logId": "…", "receivedAt": "…", "method": "POST", "url": "/mock/hyper/api/crm/users", "subject": "mock-request",
+         "spec": "crm", "provider": null, "operation": "POST /users", "level": "error",
+         "issues": [{ "check": "contract.body", "severity": "error", "side": "request", "where": "body",
+                      "pointer": "/age", "message": "/age must be integer (got string)", "actual": "seven" }] } ] }
+   ```
+
+5. Fix the app (or the spec), run again, and repeat until `withIssues` is 0. `get_request {id: <logId>}` shows the
+   full request behind a violation.
+6. To fail a CI run on contract errors, use the run verdict (§N.7). The `contractErrors` default check is on as soon
+   as the project has a spec whose mode is not `off`, and a `{"kind": "contract"}` item can be stricter (e.g.
+   `minLevel: "warn"`).
+
+### AH.2 Specs: role, prefix, modes
+
+| Field | Values | Default |
+|---|---|---|
+| `name` | Lowercase letters, digits and dashes, at most 48 characters. Unique per project; importing an existing name re-imports into that spec (AH.5). | slugified `info.title`, else `api` |
+| `role` | `mock`: stubyard serves the API and checks requests to it. `app`: your app's own API; stubyard creates no mocks and checks your app's answers to its calls (AH.6). | `mock` |
+| `prefix` | A literal path below `/mock/<project>/api`, e.g. `/crm` or `/crm/v1` (letters, digits, `-_.~`; at most 200 characters). Two `mock` specs cannot share a prefix (`409`). | `""` (all of `/api`) |
+| `mode` | `off`: no checks. `report`: issues are recorded and the mock answers as usual. `strict`: a request with an error-level issue gets `400` (or `401`) instead of the mock. | `report` |
+| `options.unknownParams` | `ignore` or `warn`: undeclared query parameters | `warn` in strict mode, else `ignore` |
+| `options.unknownFields` | `ignore` or `warn`: body fields the schema does not declare | `warn` in strict mode, else `ignore` |
+| `options.checkAuth` | `true`: report missing credentials that the spec's `security` asks for | `true` |
+| `options.include` | `{tags?: [...], paths?: ["/users/*"]}`: only these operations get mocks. It is stored, so a re-import uses it again. `include.operations` (operationIds or `"GET /users/{id}"` keys) applies to one import only. | all operations |
+
+Which spec checks a mock request: the `mock` spec with the **longest prefix** that covers the path, among the specs
+whose mode is not `off`. It does not depend on which mock answered, so a hand-made mock under that prefix is checked
+too. Changing `prefix` later changes only the spec; the mocks' paths follow on the next re-import.
+
+**Per request:** the header `X-Hub-Contract: strict | report | off` overrides the spec's mode for one request. `off`
+skips the check (nothing is recorded). `report` turns a strict spec's `400` into a recorded issue.
+
+**Strict mode.** The check runs after run attribution and before the scenario plays. When the request has an
+error-level issue, stubyard answers instead of the mock. The log entry gets outcome `invalid` and
+`resolved.contractEnforced: true`. In strict mode a missing credential (`contract.auth-missing`) is an error. When it
+is the only error the status is `401`, otherwise `400`:
+
+```json
+{ "error": "Request does not match the OpenAPI contract", "spec": "crm", "operation": "POST /users",
+  "issues": [{ "check": "contract.body", "severity": "error", "side": "request", "where": "body", "pointer": "/age",
+               "message": "/age must be integer (got string)", "actual": "seven" }],
+  "requestId": "<log id>",
+  "hint": "Contract mode is strict. Send X-Hub-Contract: report to only record issues." }
+```
+
+`truncated: true` is added when more than 50 issues were found.
+
+**Unknown paths.** A request under a spec's prefix that no mock answers still gets the usual `404` (§J), and its log
+entry records `contract.unknown-operation`. A request that a mock answers but the spec does not have records
+`contract.unknown-operation` (unknown path) or `contract.method-not-allowed` (wrong method). In strict mode both get
+the `400`.
+
+### AH.3 The checks
+
+| Check | Severity | Label |
+|---|---|---|
+| `contract.unknown-operation` | error | Endpoint not in the spec |
+| `contract.method-not-allowed` | error | Method not in the spec |
+| `contract.param` | error | Parameter invalid or missing |
+| `contract.unknown-param` | warn | Undeclared parameter (query; only with `unknownParams: "warn"`) |
+| `contract.content-type` | error | Content type not accepted |
+| `contract.body-missing` | error | Required body missing |
+| `contract.body` | error | Body does not match the schema (also: the body is not valid JSON) |
+| `contract.unknown-field` | warn | Undeclared body field (only with `unknownFields: "warn"`) |
+| `contract.read-only` | warn | readOnly field sent |
+| `contract.auth-missing` | warn (error in strict mode) | Credentials missing |
+| `contract.deprecated` | warn | Deprecated operation / parameter / field used |
+| `contract.response-status` | error | Status not declared |
+| `contract.response-body` | error | Response body does not match |
+| `contract.response-header` | warn | Response header missing / invalid |
+| `contract.unchecked` | info | Could not be checked (e.g. a schema that cannot be evaluated, or a template that names a spec that is not imported) |
+
+The catalog is also at `GET /api/projects/<p>/contracts/checks`.
+
+What is checked on a request:
+
+- **Parameters** (path, query, header, cookie): values are coerced by type (integer, number, boolean) before the
+  schema check. Arrays use `style: form` (repeated keys, or comma-separated with `explode: false`). Bracket keys
+  (`filter[status]=x`) are read as `deepObject`. Path and header parameters use `simple`. Parameters with `content`
+  are parsed as JSON. Header names are case-insensitive. `Accept`, `Content-Type` and `Authorization` parameters are
+  not checked (OpenAPI ignores them too).
+- **Body:** the content type must be one the operation declares (`*/*`, `application/*` and `+json` types count).
+  JSON bodies are checked against the schema. Form bodies (`application/x-www-form-urlencoded`, bracket keys allowed)
+  are coerced, then checked. Multipart bodies are checked for their required part names only, and other types for
+  the content type only.
+- **Unknown fields** follow `properties`, `allOf`, `$ref` and the matching `anyOf` / `oneOf` branch. Schemas with
+  `additionalProperties` or `patternProperties` are not reported.
+- **Credentials:** presence only: an apiKey header, query parameter or cookie, or an `Authorization` header with the
+  bearer or basic scheme (oauth2 and openIdConnect count as bearer). The value is never checked.
+- `oneOf` is lenient: a value that matches several branches passes. With `discriminator.propertyName`, only the
+  branch named by `mapping` (or `#/components/schemas/<value>`) is checked.
+
+What is checked on a response (your app's answer, AH.6): the status must be declared (the exact code, then a range
+like `2XX`, then `default`), the body must match the schema of its content type, and required response headers must
+be present and valid. There is no strict mode for responses.
+
+**The issue shape.** Each issue has `check`, `severity`, `side` (`request` | `response`), `where` (`path`, `query`,
+`header`, `cookie`, `body`, `status`, `content-type`, `auth`, `operation`), `message`, and optionally `name` (the
+parameter or field), `pointer` (a JSON pointer into the body), `actual` and `expected`. `actual` is at most 80
+characters and never holds a credential or cookie value. Card-like digit runs in it are masked except the last 4.
+
+**Where results are stored.** A checked log entry has `contract`, the full result: `subject`, `source` (`spec` |
+`provider`), `spec {id, name, version}` or `provider {preset, instance}`, `operation {key, operationId, deprecated}`,
+`mode`, `enforced`, `level`, `counts {error, warn, info}`, at most 50 `issues`, and `truncated`. It also has
+`contractLevel`, the worst severity (`null` when clean). `resolved.contract` has the short form `{spec, operation,
+level}`. Log lists (`GET /api/logs`) carry `contractLevel` and `contractIssues` (the number of issues).
+
+### AH.4 Spec → mocks
+
+- One mock per operation. `/users/{id}` becomes `<prefix>/users/:id`; a segment that mixes text and parameters
+  (`{name}.{ext}`) becomes `*.*`. Literal paths come first (`/users/me` before `/users/{id}`), and the new mocks are
+  added after the project's existing ones.
+- **Name:** the `operationId`, else `METHOD /path`. When a mock with that name exists: `<spec> · <name>`.
+  **Description:** the summary plus "from spec <name>" (and "(deprecated)").
+- **Scenarios:** one per response code, named like `200 OK` (`2XX` answers 200, `4XX` 400, `default` is
+  `default (500)`). Each named example adds a scenario `200 · <example name>`, at most 5 per code. The active
+  scenario is the lowest 2xx.
+- **Body:** the media type's `example`, else the first of its `examples`, else the schema's `example`, else a value
+  generated from the schema (`const`, `default`, `enum[0]`; uuid → `{{uuid}}`, date-time → `{{now}}`, email →
+  `user@example.test`; a string property named like a path parameter becomes `{{params.<name>}}`). `content-type`
+  prefers `application/json`, and response headers that have an example are added.
+- Methods a mock cannot serve (`TRACE`) are skipped with a warning. An operation with no usable response answers
+  `200` with an empty body.
+- Mocks made from a spec have `specId`, `specOperation` and `specEdited` (`true` once the mock was changed by hand)
+  in `GET /api/projects/<p>/mocks`.
+
+### AH.5 Re-import and delete
+
+`POST …/contracts/specs/<spec>/reimport` (MCP `reimport_openapi`) takes new `spec` text or a `url`. Without either it
+fetches the stored URL again, or rebuilds from the stored document. Importing an existing `name` does the same. The
+answer lists `created`, `updated` (`overwritten: true` when an edited mock was replaced), `kept` (`reason: "edited"`),
+`removed` and `warnings`, with `unchanged: true` when there was nothing to do.
+
+- Mocks are matched by operation (`specOperation`). A mock edited by hand since the import is kept unless
+  `overwriteEdited: true`. An update keeps the mock's enabled state, hits, position and active scenario (when that
+  scenario still exists).
+- `removeMissing`, for operations that left the spec: `disable` (default: the mock is turned off and its description
+  ends with "(removed from spec)"), `delete`, or `keep`.
+- `dryRun: true` previews all of this without writing.
+
+`DELETE …/contracts/specs/<spec>?mocks=keep|delete` (default `keep`). Kept mocks lose their spec link and become
+hand-made mocks.
+
+### AH.6 Your app's responses (role `app`)
+
+Import your app's own spec with `role: "app"`. stubyard creates no mocks for it. It checks your app's answers to
+stubyard's outbound calls (webhook template sends, sequences, payment webhooks, delivery callbacks):
+
+1. A webhook template can name the spec: `"contract": {"spec": "shop-api", "operation": "POST /webhooks/stripe"}`.
+   `operation` is optional; without it the operation is found by method and URL path. `null` clears it. The
+   dashboard has a **Contract** picker on the template.
+2. Otherwise stubyard tries every `app` spec whose mode is not `off`. It matches the call's method and URL path,
+   first with each `servers[].url` path removed, then as is. The first match is checked.
+3. No match: no check.
+
+A template that names a spec which is not imported records a `contract.unchecked` info issue. Results are stored on
+the outbound log entry with subject `app-response`, and the delivery result in the dashboard shows a contract badge.
+
+### AH.7 Provider contracts (built-in fakes)
+
+The fakes for Stripe, PayPal, Moyasar and Twilio carry a curated contract of the real API, written from the vendor's
+API reference (no vendor spec is bundled). Turn it on per instance with `config.contract`:
+
+| `config.contract` | Effect |
+|---|---|
+| `off` (default) | No checks |
+| `report` | Issues are recorded (subject `provider-request`) and the fake answers as usual |
+| `strict` (or `true`) | A request with an error-level issue gets the provider's own error body instead of the fake's answer, with outcome `invalid` |
+
+```bash
+curl -s -X PATCH http://localhost:4000/api/projects/hyper/payment-instances/stripe -H 'content-type: application/json' \
+  -d '{"config": {"contract": "strict"}}'
+curl -s -X PATCH http://localhost:4000/api/projects/hyper/providers/sms -H 'content-type: application/json' \
+  -d '{"config": {"contract": "report"}}'
+```
+
+`contractMode` is accepted as an alias and stored as `contract`. Any other value answers `400` (`contract must be
+"off", "report" or "strict" (true means "strict")`). `null` removes the key.
+
+| Preset | Covered endpoints | Strict-mode error |
+|---|---|---|
+| `stripe-checkout` | Checkout Sessions (create, list, get, line items, expire), PaymentIntents (create, list, get, update, confirm, capture, cancel), payment methods, charges, refunds, events | `400 {"error": {"type": "invalid_request_error", "code": "parameter_unknown" \| "parameter_missing" \| "parameter_invalid_integer", "message", "param", "doc_url"}}` for the first error, like Stripe. Bodies are form-encoded and amounts are integers in the smallest unit (`amount: "150.00"` fails). Undeclared parameters are errors, as at Stripe. Calls without an `Authorization` header (the fake Stripe.js) are not checked. |
+| `paypal` | OAuth token, Orders v2 (create, get, capture, authorize), authorizations, captures, refunds, catalog products, billing plans, subscriptions, disputes | `400 {"name": "INVALID_REQUEST", "message", "debug_id", "details": [{"field", "value", "location", "issue", "description"}], "links"}` with every error (`issue` such as `MISSING_REQUIRED_PARAMETER`, `INVALID_PARAMETER_VALUE`, `INVALID_PARAMETER_SYNTAX`). The OAuth call answers `unsupported_grant_type` or `invalid_request`. `amount.value` is a decimal string and `currency_code` has 3 letters. The fake JS SDK's `/sdk/` calls are not checked. |
+| `moyasar` | Payments (create, list, get, refund, capture, void), invoices (create, list, get, cancel) | `400 {"type": "invalid_request_error", "message": "Validation Failed", "errors": {"amount": ["must be an integer"], …}}`. Amounts are integers in halalas. JSON bodies only: form-encoded requests are not checked. Card numbers in `actual` are masked. |
+| `twilio`, `twilio-whatsapp` | Messages (`Messages.json` create and fetch), Verify v2 (services, verifications, verification checks) | `400 {"code", "message", "more_info", "status": 400}` for the first problem in Twilio's order: `21604` To missing, `21211` invalid To, `21602` Body missing, `21603` From missing, `21212` invalid From, `21617` Body over 1600 characters, `21620` / `21623` media URLs, `21656` ContentSid, `21609` StatusCallback, else `20001`. Verify: `20001` for a missing parameter, `60200` for an invalid one. A message needs `To`, one of `From` / `MessagingServiceSid`, and one of `Body` / `MediaUrl` / `ContentSid`. |
+
+Endpoints a contract does not list are not checked. Provider issues appear in `get_contract_issues` with
+`provider: "<preset>"` and in `bySource`.
+
+### AH.8 REST
+
+All paths are below `/api/projects/<p>/contracts`. Reading needs `project.view` and changes need `project.providers`;
+`POST …/check` needs only `project.view`.
+
+| Method | Path | Notes |
+|---|---|---|
+| `GET` | `/specs` | Specs without the document, each with `mocks` (count), `issues24h {checked, withIssues, error, warn}` and `mockBaseUrl` (`null` for role `app`) |
+| `POST` | `/specs` | Import: `{spec (or text), url, filename?, name?, role?, prefix?, mode?, options?, include?, dryRun?, overwriteEdited?, removeMissing?}`, with text or url but not both. `201` when a spec was created; `200` for a dry run or a re-import of an existing name |
+| `GET` | `/specs/:spec` | The spec (by name or id) with `operationList`: each operation with its mock and whether that mock was `edited`. `?document=1` adds the normalized document; `?download=1` sends it as `<name>.openapi.json` |
+| `GET` | `/specs/:spec/operations` | The operation list alone |
+| `PATCH` | `/specs/:spec` | `name`, `role`, `prefix`, `mode`, `options` (metadata only) |
+| `POST` | `/specs/:spec/reimport` | `{spec?, url?, overwriteEdited?, removeMissing?, dryRun?}` |
+| `DELETE` | `/specs/:spec` | `?mocks=keep` (default) or `?mocks=delete` |
+| `POST` | `/check` | Check a sample without sending anything; nothing is logged. `{spec, operation, request?, response?}`: `operation` is `"POST /users"` or an operationId, or pass `method` + `path` instead (the path may include the spec prefix). `request: {path?, params?, query?, headers?, body?, contentType?}`, `response: {status, headers?, body?, contentType?}`. Answers `{spec, operation, request?, response?}`, each side with `level`, `counts` and `issues` |
+| `GET` | `/issues` | The summary shown in AH.1. `?run=` (key or id), `since` and `until` (ISO), `level` (the lowest level listed in `violations`, default `warn`; the counts are not filtered), `spec`, `subject`, `limit` (default 50, max 500) |
+| `GET` | `/checks` | The check catalog |
+
+Traffic: `GET /api/logs?contract=checked|issues|error|warn` (`checked`: any result; `issues` and `warn`: error or
+warn; `error`: error only). Events: `contracts.changed` on import, re-import, change and delete, plus `mocks.changed`
+when mocks changed with it.
+
+### AH.9 MCP tools
+
+| Tool | Input |
+|---|---|
+| `import_openapi` | `project`, `text` or `url`, `name`, `prefix`, `mode`, `role`, `include`, `dry_run`, `overwrite_edited`, `remove_missing` |
+| `list_api_specs` (read-only) | `project` |
+| `get_api_spec` (read-only) | `project`, `spec`, `document` |
+| `set_contract_mode` | `project`, `spec`, `mode`, `prefix`, `options` |
+| `reimport_openapi` | `project`, `spec`, `text` or `url`, `overwrite_edited`, `remove_missing`, `dry_run` |
+| `delete_api_spec` (destructive) | `project`, `spec`, `mocks` (`keep` or `delete`) |
+| `check_contract` (read-only) | `project`, `spec`, `operation` (or `method` + `path`), `request`, `response` |
+| `get_contract_issues` (read-only) | `project`, `run`, `spec`, `level`, `subject`, `since`, `until`, `limit` |
+
+`get_traffic` takes `contract` (`checked`, `issues`, `error` or `warn`). Provider contracts are set through the
+instance's `config.contract` (REST above).
+
+### AH.10 `@stubyard/client/contracts`
+
+```ts
+import fs from 'node:fs';
+import { importOpenApi, expectNoContractIssues } from '@stubyard/client/contracts';
+
+const t = { project: 'hyper' };
+await importOpenApi(t, { spec: fs.readFileSync('openapi.yaml', 'utf8'), name: 'crm', prefix: '/crm' });
+// … run the test against http://localhost:4000/mock/hyper/api/crm with X-Hub-Run: w1 …
+await expectNoContractIssues(t, { run: 'w1' });   // throws listing up to 10 violations with their log ids
+```
+
+`expectNoContractIssues(t, {run?, spec?, level?, subject?, since?, until?})` throws at `level` or worse (default
+`warn`: errors and warnings). Other helpers: `listApiSpecs`, `getApiSpec`, `listSpecOperations`, `updateApiSpec`,
+`reimportOpenApi`, `deleteApiSpec`, `checkContract`, `contractIssues`, `contractLogs` and `listContractChecks`.
+`importOpenApi` also takes the spec as an object and sends it as JSON.
+
+### AH.11 URL import
+
+A `url` import fetches the document from inside stubyard. The outbound allowlist (§M) does not apply. These limits
+do:
+
+- `http` and `https` only, no credentials in the URL, at most 3 redirects, 15 s, 10 MB.
+- Always refused: link-local addresses (`169.254.0.0/16`, where cloud metadata lives, and `fe80::/10`),
+  `0.0.0.0/8`, `::`, and the metadata host names `metadata.google.internal`, `metadata.goog` and `metadata`. The
+  address is checked again on every redirect and at connect time.
+- `STUBYARD_SPEC_FETCH=public` also refuses loopback and private addresses (`127.0.0.0/8`, `10.0.0.0/8`,
+  `172.16.0.0/12`, `192.168.0.0/16`, `100.64.0.0/10`, `::1`, `fc00::/7`). Use it on a shared server.
+- `STUBYARD_SPEC_FETCH=0` (or `false`, `off`) turns URL import off. Upload or paste the spec instead.
+
+A refused URL answers `400`, a spec over 10 MB `413`, and an unreachable server or a non-2xx answer `502` (with the
+status only, never the body).
+
+### AH.12 Limits and what is not supported
+
+- OpenAPI 3.0.x and 3.1.x, as JSON or YAML (JSON when the text starts with `{`). Swagger 2.0 is refused; convert it
+  first. OpenAPI 3.0 schemas are converted (`nullable`, boolean `exclusiveMinimum` / `exclusiveMaximum`, `example`).
+- Documents up to 10 MB. At most 300 operations per import (after `include`); above that the import answers `400
+  "spec has N operations; pass include.tags/paths"`.
+- Local `$ref`s only (`#/components/...`). An external `$ref`, a `$ref` that does not resolve and a `$ref` cycle give
+  an import warning, and that part is treated as `{}` (anything passes).
+- Schema keywords that are not checked give an import warning: `unevaluatedProperties`, `unevaluatedItems`,
+  `dependentSchemas`, `dependencies`, `$dynamicRef`, `$recursiveRef`, `minContains`, `maxContains`.
+- `pattern` is not applied to strings over 10 000 characters.
+- `int32` and `int64` formats are range-checked (`int64` within ±(2^53−1)); `float` and `double` are not.
+- At most 50 issues are kept per log entry (errors first; `counts` stay exact).
+- OAS 3.1 `webhooks` and `callbacks` do not become webhook templates in this version.
+- Export / import (§K) includes the specs with their documents, the mocks' links to them and the templates'
+  `contract`. A project reset keeps the specs.
+
+Dashboard: **API mocks → API specs** (`/p/<project>/mocks?tab=specs`) has Import OpenAPI (Paste, File or URL, with a
+dry-run preview) and one row per spec with its base URL, mode and issues in the last 24 hours. A spec's detail shows
+its operations and settings, with Download, Re-import and Delete. The tab also has a **Check a request** form and the
+recent contract issues. Mocks made from a spec show a spec chip and an "edited since import" badge. The traffic log
+has a **Contract** filter, a contract badge on rows with issues and a Contract section in the drawer.
+
+---
+
+## AI. E-invoicing (fake ZATCA Fatoora)
+
+A project can have fake **ZATCA Fatoora** instances: the Saudi e-invoicing gateway that onboards an EGS unit (the
+device or software that issues invoices) and then reports simplified (B2C) invoices and clears standard (B2B) ones.
+Your app keeps its own CSR, signing and hashing code and only changes the gateway base URL. stubyard never calls ZATCA.
+
+What you get:
+- **Onboarding:** OTP → CSR → compliance CSID (CCSID) → compliance checks → production CSID (PCSID), and PCSID renewal.
+- **Reporting and clearance** with ZATCA's answer shapes: `validationResults`, `reportingStatus` / `clearanceStatus`,
+  the stamped `clearedInvoice`, 409 / 208 for duplicates, 303 when clearance is switched off.
+- **Phase 1 checks** (`checks: "basic"`): the XML parses, the body `uuid` and `invoiceHash` match the XML.
+- **Phase 2 checks** (`checks: "full"`, the default): 113 ZATCA rule codes (structure, BR, BR-CO, BR-KSA, decimals,
+  VAT arithmetic, the XAdES signature, the certificate and the QR tags), reported with ZATCA codes in
+  `validationResults`.
+- **ICV / PIH chains** per EGS unit, with lint that names both invoices when the PIH is not the previous hash.
+- **Integration lint** (`einv.*`) for mistakes the real gateway may accept today, but that will cause failures later.
+- **Faults** (`X-Hub-Scenario` or rules): warnings, rejections, duplicates, 401, 429, 5xx, timeouts.
+- A **sample generator** (signed invoices from a demo EGS, valid or broken on purpose) and a **dry-run validator**.
+
+Limits (on purpose or not done yet):
+- **The clearance stamp is not a second XAdES signature.** The cleared invoice is the submitted XML with the QR
+  regenerated (tags 1–8) and signed by the instance's fake CA. The invoice's own signature and hash are unchanged.
+  The real platform also adds its own signature; stubyard does not add one yet.
+- **No full UBL XSD.** Structure is checked by stubyard's own rules ("XSD-lite"), reported as `XSD_ZATCA_INVALID`.
+- **Severities and messages are stubyard's.** ZATCA does not publish which rule is an error and which a warning.
+  Only `BR-CO-17`, `BR-53` and `BR-KSA-F-06` are warnings; everything else rejects the invoice. Messages are short
+  English paraphrases (no Arabic), except a few quoted from ZATCA. The reference marks each rule `verified` (taken
+  from ZATCA's standards or seen in its developer community) or not.
+- **Assumed shapes:** the onboarding error body `{code, message}`, the 406 body, the `Missing-ComplianceSteps` and
+  `Renewal-Not-Compliant` codes.
+- No PDF/A-3, no host mode (set the base URL), no UAE / Egypt / other presets (the module is generic; `zatca` is the
+  only preset).
+- Four lint checks are in the catalog but not reported yet: `einv.reported-late`, `einv.retry-storm`,
+  `einv.uuid-reused`, `einv.number-reused`. `config.reportingWindowHours` is stored but not used yet.
+
+### AI.1 Set up an instance and connect your app
+
+Use **Providers → E-invoicing (ZATCA) → Add**, MCP `create_einvoice_instance`, or:
+
+```bash
+curl -s -X POST http://localhost:4000/api/projects/hyper/einvoice/instances -H 'content-type: application/json' \
+  -d '{"config":{"env":"simulation"}}' | jq .urls
+```
+
+The slug defaults to `zatca` (then `zatca-2`, …). Each instance gets its own fake ZATCA CA. The answer's `urls` are
+the ones your app uses:
+
+| URL | Value |
+|---|---|
+| `base` | `http://localhost:4000/einvoice/hyper/zatca` |
+| `envBase` | `base` + `/e-invoicing/<env>`: what an SDK "gateway base URL" setting takes |
+| `byEnv` | the same for `developer-portal`, `simulation` and `core` |
+| `compliance`, `complianceInvoices`, `productionCsids`, `reporting`, `clearance` | `envBase` + the ZATCA path |
+| `caPem` | `GET /api/projects/<p>/einvoice/instances/<i>/ca.pem`: the fake CA certificate |
+| `otp` | `POST /api/projects/<p>/einvoice/instances/<i>/otp`: a dashboard OTP |
+
+Replace `https://gw-fatoora.zatca.gov.sa/e-invoicing/<env>` with `envBase` and keep the paths after it.
+`GET …/instances/<i>/connect` returns the URLs, a `.env` block (`ZATCA_BASE_URL`, `ZATCA_ENV`, `ZATCA_CSR_TEMPLATE`,
+`ZATCA_OTP`, `ZATCA_CA_PEM_URL`), the first-PIH value and snippets: curl, Node (fetch), Python (requests), PHP
+(Guzzle), C# (HttpClient) and SDK notes. Some SDKs have no base URL option:
+- **zatca-xml-js** has the gateway URL as a constant: patch it (for example with patch-package).
+- **The ZATCA SDK** (`fatoora` CLI / Java) works offline and sends nothing: set
+  `csr.certificate.template.name` to the instance's template and post its output to the URLs above.
+
+### AI.2 URLs and environments
+
+```
+/einvoice/<project>/<instance>/<zatca path>
+/einvoice/<project>/<instance>/e-invoicing/<developer-portal|simulation|core>/<zatca path>
+/run/<key>/einvoice/<project>/<instance>/…          (a test run, §N; X-Hub-Run works too)
+```
+
+When the `/e-invoicing/<env>` segment is in the URL, that environment is used for the request (it is recorded as
+`resolved.env` in the traffic log); otherwise the instance's `config.env` is used. The environment sets the
+certificate template the CSR should carry:
+
+| env | CSR certificate template (`1.3.6.1.4.1.311.20.2`) |
+|---|---|
+| `developer-portal` (default) | `TSTZATCA-Code-Signing` |
+| `simulation` | `PREZATCA-Code-Signing` |
+| `core` | `ZATCA-Code-Signing` |
+
+### AI.3 Endpoints
+
+Every request needs `Accept-Version: V2`. Without it, or with another value, the answer is `406
+{"message": "Not Acceptable: …"}` and the lint `einv.accept-version-missing`. This is checked before the
+credentials, on every endpoint (onboarding too). Authenticated calls use Basic auth: `base64(binarySecurityToken:secret)`.
+
+| Method and path | Auth | Body | Answer |
+|---|---|---|---|
+| `POST /compliance` | `OTP` header | `{"csr": "<base64 of the CSR PEM>"}` | `200` CCSID (shape below) |
+| `POST /compliance/invoices` | CCSID | `{"invoiceHash", "uuid", "invoice": "<base64 XML>"}` | `200` / `202` / `400` `{validationResults, reportingStatus, clearanceStatus, qrSellertStatus: null, qrBuyertStatus: null}`: `reportingStatus` for a simplified invoice and `clearanceStatus` for a standard one, the other `null`. The misspelled `qrSellertStatus` / `qrBuyertStatus` are ZATCA's own spelling |
+| `POST /production/csids` | CCSID | `{"compliance_request_id": "<requestID of the CCSID>"}` | `200` PCSID |
+| `PATCH /production/csids` | PCSID + `OTP` header | `{"csr": "…"}` | `200` a new PCSID; the old one becomes `superseded` |
+| `POST /invoices/reporting/single` | PCSID | `{"invoiceHash", "uuid", "invoice"}` | `200` `{validationResults, reportingStatus: "REPORTED"}`; `202` the same with warnings; `400` `"NOT_REPORTED"`; `409` duplicate |
+| `POST /invoices/clearance/single` | PCSID | `{"invoiceHash", "uuid", "invoice"}` | `200` / `202` `{validationResults, clearanceStatus: "CLEARED", clearedInvoice: "<base64 stamped XML>"}`; `400` `"NOT_CLEARED"` with `clearedInvoice: null`; `208` duplicate; `303` clearance off |
+
+Any other method or path answers `404 {message, routes: ["POST /compliance", …]}`.
+
+The CSID answer (`/compliance` and both `/production/csids` calls):
+
+```json
+{ "requestID": 1234567890123, "dispositionMessage": "ISSUED", "binarySecurityToken": "TUlJQ…", "secret": "Xk2…=",
+  "errors": null, "tokenType": "http://docs.oasis-open.org/wss/2004/01/oasis-200401-wss-x509-token-profile-1.0#X509v3" }
+```
+
+`binarySecurityToken` is base64 of the base64 DER certificate (the PEM body), as ZATCA sends it. The certificate is
+issued by the instance's fake CA: 30 days for a CCSID and 365 days for a PCSID (`expiresAt`). Only the PCSID expiry
+is enforced.
+
+`validationResults`:
+
+```json
+{ "infoMessages": [{ "type": "INFO", "code": "XSD_ZATCA_VALID", "category": "XSD validation",
+                     "message": "Complied with UBL 2.1 standards in line with ZATCA specifications", "status": "PASS" }],
+  "warningMessages": [{ "type": "WARNING", "code": "BR-CO-17", "category": "EN_16931", "message": "…", "status": "WARNING" }],
+  "errorMessages": [],
+  "status": "WARNING" }
+```
+
+`status` is `ERROR` when there is an error message, else `WARNING` when there is a warning, else `PASS`. `ERROR`
+gives `400`, `WARNING` `202`, `PASS` `200`. `XSD_ZATCA_VALID` is left out when the invoice has an `XSD_ZATCA_INVALID`
+error.
+
+Other answers:
+
+| Case | Status | Body |
+|---|---|---|
+| Missing, unknown or wrong credentials, a revoked / expired / superseded CSID, or the wrong CSID kind (a CCSID on reporting) | `401` | `{timestamp, status: 401, error: "Unauthorized", message: ""}` |
+| Wrong or missing OTP (any 6 digits are accepted unless `config.otp` is set) | `400` | `{code: "Invalid-OTP", message}` |
+| An OTP issued from the dashboard after its hour | `400` | `{code: "Expired-OTP", message}` |
+| No CSR, a CSR that cannot be read, a CSR whose signature does not verify (ECDSA-SHA256), or (with `strictCsr`) the wrong curve or template | `400` | `{code: "Invalid-CSR", message}` |
+| `compliance_request_id` missing, or not the request id of the CCSID used for the call | `400` | `{code: "Invalid-Request-ID", message}` |
+| PCSID requested before every compliance check passed (`requireComplianceChecks`) | `400` | `{code: "Missing-ComplianceSteps", message: "… missing standard:381, …"}` |
+| Duplicate on reporting (AI.7) | `409` | `{validationResults, reportingStatus: "REPORTED", message: "Invoice was already reported successfully earlier"}` |
+| Duplicate on clearance | `208` | `{validationResults, clearanceStatus: "CLEARED", clearedInvoice: <the stored one>, message: "Invoice Hash Previously Submitted"}` |
+| Clearance switched off (`clearanceEnabled: false`) | `303` | `{category: "HTTP-Errors", code: "303", message: "Clearance is switched off: …"}` |
+| 5xx and other gateway errors (faults) | `4xx` / `5xx` | `{category: "HTTP-Errors", code: "<status>", message}` |
+| The instance is disabled | `503` | the same `HTTP-Errors` shape |
+
+Headers:
+- `Clearance-Status` is never checked on reporting: Odoo sends `1` and zatca-xml-js sends `0`. On clearance, a missing
+  header or `0` gives the info lint `einv.clearance-status-header`.
+- `Accept-Language` is accepted and ignored; messages are always English.
+
+### AI.4 Onboarding recipe (curl)
+
+The quick way to send a first invoice needs no onboarding. `POST …/einvoice/sample` returns a signed invoice from the
+instance's demo EGS and a demo CSID that reporting and clearance accept:
+
+```bash
+S=$(curl -s -X POST http://localhost:4000/api/projects/hyper/einvoice/sample -H 'content-type: application/json' \
+  -d '{"type":"simplified"}')
+curl -s "$(jq -r .endpoint <<<"$S")" -u "$(jq -r .auth.binarySecurityToken <<<"$S"):$(jq -r .auth.secret <<<"$S")" \
+  -H 'Accept-Version: V2' -H 'content-type: application/json' \
+  -d "$(jq '{invoiceHash, uuid, invoice}' <<<"$S")"
+# → 200 {"validationResults": {"status": "PASS", …}, "reportingStatus": "REPORTED"}
+```
+
+The full onboarding, as your app does it:
+
+1. **A key and a CSR.** An EC key on secp256k1 and a CSR with the template of the environment. Subject: `C=SA`, `OU`,
+   `O`, `CN`. SAN `dirName`: `SN` (EGS serial `1-<maker>|2-<model>|3-<serial>`), `UID` (the 15-digit VAT number
+   starting and ending with 3), `title` (the invoice types, `TSCZ` flags: `1100` = standard and simplified),
+   `registeredAddress`, `businessCategory`. With OpenSSL:
+
+   ```ini
+   # csr.cnf
+   oid_section = OIDs
+   [OIDs]
+   certificateTemplateName = 1.3.6.1.4.1.311.20.2
+   [req]
+   prompt = no
+   utf8 = no
+   distinguished_name = dn
+   req_extensions = v3_req
+   [v3_req]
+   1.3.6.1.4.1.311.20.2 = ASN1:PRINTABLESTRING:TSTZATCA-Code-Signing
+   subjectAltName = dirName:alt_names
+   [dn]
+   C = SA
+   OU = Riyadh Branch
+   O = Acme Trading
+   CN = EGS1-886431145
+   [alt_names]
+   SN = 1-Acme|2-POS|3-0001
+   UID = 399999999900003
+   title = 1100
+   registeredAddress = 2322 King Fahd Road
+   businessCategory = Retail
+   ```
+
+   ```bash
+   openssl ecparam -name secp256k1 -genkey -noout -out egs.key
+   openssl req -new -sha256 -key egs.key -config csr.cnf -out egs.csr
+   ```
+
+   CSR problems (curve, template, fields) are lint on the CSID (`einv.csr-*`, AI.8) and do not stop onboarding,
+   unless `strictCsr` is on (then the curve and the template give `400 Invalid-CSR`).
+2. **An OTP.** Any 6 digits work unless `config.otp` is set. A dashboard OTP (**Generate OTP**, MCP
+   `issue_einvoice_otp`, or `POST …/instances/<i>/otp` → `201 {otp, expiresAt}`) is valid for one hour and is
+   accepted even when `config.otp` is set.
+3. **The compliance CSID:**
+
+   ```bash
+   B=http://localhost:4000/einvoice/hyper/zatca/e-invoicing/developer-portal
+   C=$(curl -s $B/compliance -H 'Accept-Version: V2' -H 'OTP: 123456' -H 'content-type: application/json' \
+     -d "{\"csr\":\"$(base64 -w0 egs.csr)\"}")
+   CC_AUTH="$(jq -r .binarySecurityToken <<<"$C"):$(jq -r .secret <<<"$C")"
+   ```
+
+4. **The compliance checks.** Send one invoice of each kind the CSR `title` declares to `/compliance/invoices` with
+   the CCSID, signed with `egs.key` and the CCSID certificate. `title` `1100` means six kinds: standard and
+   simplified × invoice (388), credit note (381) and debit note (383). A check counts when the answer is `PASS` or
+   `WARNING`. Progress is on the CSID (`GET …/einvoice/csids` → `progress {done, needed, kinds}`) and on
+   **E-invoicing → Onboarding**.
+
+   ```bash
+   curl -s $B/compliance/invoices -u "$CC_AUTH" -H 'Accept-Version: V2' -H 'content-type: application/json' \
+     -d "{\"invoiceHash\":\"$HASH\",\"uuid\":\"$UUID\",\"invoice\":\"$(base64 -w0 simplified-388.xml)\"}"
+   ```
+
+   The compliance invoices form their own chain (scope `compliance`), separate from production.
+5. **The production CSID** (your app does this step as it is):
+
+   ```bash
+   P=$(curl -s $B/production/csids -u "$CC_AUTH" -H 'Accept-Version: V2' -H 'content-type: application/json' \
+     -d "{\"compliance_request_id\":\"$(jq -r .requestID <<<"$C")\"}")
+   PC_AUTH="$(jq -r .binarySecurityToken <<<"$P"):$(jq -r .secret <<<"$P")"
+   ```
+
+   The PCSID certificate is issued for the CCSID's CSR (same key), and the CCSID's CSR lint is copied to it.
+6. **Report and clear.** Simplified invoices go to reporting, standard ones to clearance (with `Clearance-Status: 1`).
+   Sign with the PCSID certificate.
+
+   ```bash
+   curl -s $B/invoices/reporting/single -u "$PC_AUTH" -H 'Accept-Version: V2' -H 'Clearance-Status: 0' \
+     -H 'content-type: application/json' \
+     -d "{\"invoiceHash\":\"$HASH\",\"uuid\":\"$UUID\",\"invoice\":\"$(base64 -w0 invoice.xml)\"}"
+   ```
+
+7. **Renewal:** `PATCH $B/production/csids` with the PCSID, an `OTP` header and `{"csr": …}` returns a new PCSID. The
+   old one becomes `superseded` (401 from then on). The chain is keyed by the EGS serial, so it carries on.
+
+To walk through steps 3–5 from a shell without your own signing code, use an instance with `"checks": "basic"` and send
+samples from `POST …/einvoice/sample` (one per `type` × `kind`) as the compliance invoices. In full mode those samples
+fail with `certificate-mismatch`, because they are signed by the demo EGS and not by your CCSID.
+
+### AI.5 Instance config
+
+`PATCH /api/projects/<p>/einvoice/instances/<i>` with `{config: {…}}` changes only the fields you send. Unknown keys are
+dropped; a bad value answers `400`.
+
+| Field | Default | Meaning |
+|---|---|---|
+| `env` | `developer-portal` | `developer-portal`, `simulation` or `core`: the environment when the URL has no `/e-invoicing/<env>` segment, and the CSR template it expects (AI.2) |
+| `otp` | `""` | `""` accepts any 6 digits. 6 digits: only that OTP (or a dashboard OTP) |
+| `strictAuth` | `true` | Basic auth must name an active CSID of this instance, of the right kind, with its secret; otherwise `401`. `false`: the request goes on (the lint stays) |
+| `strictCsr` | `false` | A CSR on another curve than secp256k1, or with the wrong template, answers `400 Invalid-CSR` instead of lint |
+| `requireComplianceChecks` | `true` | A PCSID only after the compliance checks of every kind the CSR `title` declares. A malformed `title` means all six kinds |
+| `clearanceEnabled` | `true` | `false`: clearance answers `303` |
+| `checks` | `full` | `basic` (phase 1) or `full` (phase 2 rules too), AI.6 |
+| `chainCheck` | `lint` | `lint`: chain findings are lint only. `error`: the error-level chain findings (`einv.pih-mismatch`, `einv.icv-repeat`) also reject the invoice with code `stubyard-chain`. `off`: no chain findings |
+| `reportingWindowHours` | `24` | Stored for the late-reporting lint (not reported yet) |
+| `caKeyPem`, `caCertPem` | generated | The fake ZATCA CA. The key is never shown (`hasCaKey: true` instead); `ca.pem` downloads the certificate |
+
+### AI.6 Checks: basic and full
+
+**Basic** (`checks: "basic"`, phase 1), run on every invoice:
+
+| Code | When |
+|---|---|
+| `XSD_ZATCA_INVALID` | The invoice is empty, not base64, not UTF-8, not well-formed XML, or its root is not `Invoice` in the UBL namespace. Nothing else is checked then |
+| `invalid-uuid` | The body `uuid` is not the XML's `cbc:UUID` |
+| `invalid-invoice-hash` | The body `invoiceHash` is not stubyard's hash of the XML. When it matches a known wrong method, the lint `einv.hash-variant` names it |
+| `BR-KSA-06` | A standard invoice sent to reporting, or a simplified one to clearance (also the lint `einv.wrong-endpoint`) |
+
+Plus the chain lint (AI.9) and `einv.first-pih-variant`.
+
+The invoice hash: remove `ext:UBLExtensions`, `cac:Signature` and the QR `cac:AdditionalDocumentReference` (the
+elements only; the whitespace around them stays), canonicalize with inclusive C14N, SHA-256, then base64 of the raw
+digest. The XML is hashed as sent: do not minify or re-indent it.
+
+**Full** (`checks: "full"`, the default) adds the phase 2 modules, in this order:
+
+| Module | What it checks |
+|---|---|
+| structure | Root children known, in UBL order, not repeated; required elements present. A missing element with its own code is reported with that code (`BR-02`, `BR-03`, `BR-16`, `BR-KSA-34` ICV, `BR-KSA-61` PIH, `BR-KSA-27` QR, …), the rest as `XSD_ZATCA_INVALID`. Header formats: `BR-KSA-25`, `BR-KSA-03`, `BR-KSA-F-01`, `BR-KSA-70`, `BR-KSA-05`, `BR-KSA-06`, `BR-KSA-68` |
+| ksa | The BR-KSA value rules (type code and name flags, seller and buyer identity and addresses, supply date, credit and debit note fields, currencies), the BR presence rules, BR-DEC / BR-KSA-DEC decimals and BR-KSA-F formats. `BR-KSA-04` (issue date later than today, Riyadh time) uses the `einvoice` clock |
+| vat | Exact decimal arithmetic, half-up at 2 decimals: line net = round2(price / base quantity × quantity) − allowances + charges; line VAT and RoundingAmount; document sums; VAT per category, rounded once per category; totals BT-106 → BT-115. Amounts are compared exactly. The one exception: a category VAT that is off by one halala gets only the warning `BR-CO-17`; more than that is the error `BR-S-09` |
+| crypto | The XAdES signature: the invoice digest, the ECDSA signature value (over the invoice hash bytes or over the canonical `ds:SignedInfo`, both accepted, noted as `einv.signature-method`), the SignedProperties digest, CertDigest and IssuerSerial. The certificate must be issued by the instance CA and be the certificate of the CSID used for the request. QR tags 1–9 against the XML. A simplified invoice without a signature is `BR-KSA-60`; a standard invoice without one is not an error |
+| chain | `BR-KSA-33` (ICV digits only) and `BR-KSA-26` (PIH is base64 of a 32-byte digest, or the first-PIH value) |
+
+A fact that several modules find is reported once (same code and path, or a code already reported at a parent path).
+
+QR tags (each a `QRCODE_INVALID` when missing or different):
+
+| Tag | Must be |
+|---|---|
+| 1 | seller name (`RegistrationName`) |
+| 2 | seller VAT number |
+| 3 | `IssueDate` + `T` + `IssueTime` (a trailing `Z` is ignored) |
+| 4 | `LegalMonetaryTotal/TaxInclusiveAmount` (compared as amounts) |
+| 5 | `TaxTotal/TaxAmount` (the first `TaxTotal`) |
+| 6 | stubyard's invoice hash (base64 text or raw bytes) |
+| 7 | the `ds:SignatureValue` (base64 text or raw bytes) |
+| 8 | the signing certificate's public key (SPKI DER) |
+| 9 | the certificate's signature (simplified invoices only) |
+
+Each TLV value must be shorter than 256 bytes (the length is one byte). A missing QR is `BR-KSA-27`.
+
+Accepted signature variants (no error, the lint `einv.signature-variant` names them): the SignedProperties reference
+`Type` `xmldsig#SignatureProperties`, a SignedProperties digest that is raw or over the exclusive C14N or the text as
+written, and the known CertDigest variants. ZATCA's own form is base64(hex(sha256(…))) for both digests.
+
+**The rule catalog.** Every code stubyard can put into `validationResults` is in `GET /api/einvoice-reference` →
+`rules` (`code`, `category`, `severity`, `message`, `verified`) and on **E-invoicing → Checks**:
+
+| Category | Codes |
+|---|---|
+| `XSD validation` | `XSD_ZATCA_INVALID` |
+| `EN_16931` | `BR-02`–`06`, `08`, `09`, `10`, `13`–`16`, `21`, `22`, `24`, `25`, `53` (warning), `55`; `BR-CO-04`, `10`–`16`, `17` (warning), `18`; `BR-S-05`, `08`, `09`; `BR-Z-05`, `08`, `09`; `BR-E-05`, `08`, `09`; `BR-O-05`, `08`, `09`; `BR-DEC-09`–`20`, `23`–`25`, `27`, `28` |
+| `KSA` | `BR-KSA-03`–`10`, `15`, `17`, `18`, `23`–`31`, `33`, `34`, `37`, `39`, `40`, `42`, `44`, `51`–`53`, `56`, `60`, `61`, `63`, `66`–`70`, `81`, `83`; `BR-KSA-DEC-01`–`03`; `BR-KSA-F-01`–`04`, `F-06` (warning) |
+| `INVOICE_HASHING_ERRORS` | `invalid-invoice-hash` |
+| `CERTIFICATE_ERRORS` | `signed-properties-hashing`, `certificate-mismatch`, `invalid-signature` |
+| `INVOICE_ERRORS` | `invalid-uuid` |
+| `QRCODE_ERRORS` | `QRCODE_INVALID` |
+
+`stubyard-chain` (category `KSA`) is not in the catalog: it is added only with `chainCheck: "error"`.
+
+**Lint.** Every finding is also stored as lint on the invoice (`check` = the ZATCA code, `warning` → `warn`), next to
+the `einv.*` findings (AI.8), which never go into `validationResults`.
+
+### AI.7 Duplicates and retries
+
+- **Duplicate:** an invoice whose `invoiceHash` was already `REPORTED` or `CLEARED` on this instance in the last 24
+  hours (on the `einvoice` clock). Reporting answers `409`, clearance `208` with the stored cleared invoice. The row is
+  stored as `DUPLICATE` with `duplicateOf`, plus the lint `einv.duplicate-resubmitted`. Treat both answers as success.
+- **Retry of the chain head:** the same hash and ICV as the last invoice of the chain (after a 5xx, a timeout or a
+  fault). It gets no chain findings and does not advance the chain. It is a duplicate only if the first attempt was
+  accepted.
+- A rejected invoice (`NOT_REPORTED` / `NOT_CLEARED`) is not a duplicate: send it again after the fix.
+
+### AI.8 Integration lint (`einv.*`)
+
+Stored on the invoice (or on the CSID for CSR findings). Listed in `GET /api/einvoice-reference` → `lint`.
+
+| Check | Severity | When |
+|---|---|---|
+| `einv.pih-mismatch` | error | The PIH is not the hash of the previous invoice of the EGS unit. The message names both: "PIH of invoice INV-42 (ICV 42) is not the hash of invoice INV-41 (ICV 41): expected …, got …". On an empty chain: not the first-PIH value |
+| `einv.icv-gap` | warn | The ICV skipped values |
+| `einv.icv-repeat` | error | The ICV was already used by the previous invoice |
+| `einv.icv-reset` | warn | The ICV went backwards |
+| `einv.first-pih-variant` | warn | The PIH is a wrong spelling of the first-PIH value (base64 of the raw `sha256("0")`, or the bare hex) |
+| `einv.hash-variant` | error | The `invoiceHash` matches a known wrong method: `minified`, `qr-kept`, `no-transforms`, `exclusive-c14n` or `hex-digest`; the message says what to change |
+| `einv.wrong-endpoint` | error | A standard invoice sent to reporting, or a simplified one to clearance |
+| `einv.ccsid-in-production` | error | A CCSID used for reporting or clearance |
+| `einv.unknown-csid` | error | The Basic auth names no CSID of this instance (or is missing or malformed) |
+| `einv.csr-template-env` | warn | The CSR template is not the one of the environment |
+| `einv.csr-curve` | warn | The CSR key is not on secp256k1 |
+| `einv.csr-fields` | warn | A CSR field is missing or malformed: CN, EGS serial, VAT number, OU, country `SA`, invoice types |
+| `einv.accept-version-missing` | warn | No `Accept-Version: V2` (the request got `406`) |
+| `einv.clearance-status-header` | info | A clearance request without `Clearance-Status: 1` |
+| `einv.duplicate-resubmitted` | warn | An accepted invoice was sent again (409 / 208) |
+| `einv.signature-method` | info | Which input the signature was made over: the invoice hash bytes or the canonical SignedInfo |
+| `einv.signature-variant` | warn | An accepted, non-ZATCA way of building the signature (AI.6) |
+| `einv.reported-late`, `einv.retry-storm`, `einv.uuid-reused`, `einv.number-reused` | warn | In the catalog, not reported yet |
+
+`GET …/einvoice/lint` (MCP `einvoice_lint`, `?run=`) aggregates the last 500 invoices and the CSIDs:
+`{invoices, level, counts: {error, warn, info}, byCheck, findings: [{check, severity, message, path?, invoice, number,
+csid, instance}]}` (at most 200 findings).
+
+### AI.9 Chains (ICV and PIH)
+
+- **One chain per EGS unit**, keyed by the CSID's VAT number and EGS serial (SAN `SN`; the certificate serial when the
+  CSR had none). A renewed PCSID with the same EGS serial keeps the chain. Without a CSID (only with
+  `strictAuth: false`) the seller VAT from the XML and the key `unknown-egs` are used.
+- **Two scopes:** `compliance` (invoices sent to `/compliance/invoices`) and `production` (reporting and clearance).
+- **Next expected:** ICV = last ICV + 1, PIH = stubyard's hash of the last invoice. An empty chain expects the first-PIH
+  value `NWZlY2ViNjZmZmM4NmYzOGQ5NTI3ODZjNmQ2OTZjNzljMmRiYzIzOWRkNGU5MWI0NjcyOWQ3M2EyN2ZiNTdlOQ==`. That is the
+  base64 of the **hex text** of `sha256("0")`, not of the raw digest (a common mistake, `einv.first-pih-variant`).
+- **What advances the chain:** every invoice that parses, accepted or rejected (`REPORTED`, `CLEARED`,
+  `NOT_REPORTED`, `NOT_CLEARED`, and compliance checks), because the counter lives on the device.
+- **What does not:** duplicates, fault answers, `401` / `406` / `303` refusals, an invoice that does not parse, and
+  a retry of the head.
+- **Severity:** chain findings are lint by default. With `chainCheck: "error"`, `einv.pih-mismatch` and
+  `einv.icv-repeat` also add a `stubyard-chain` error (the invoice is rejected). `einv.icv-gap` and `einv.icv-reset`
+  stay warnings and never reject. `chainCheck: "off"` turns the chain lint off; `BR-KSA-26` / `BR-KSA-33` (format)
+  still apply in full mode.
+- `GET …/einvoice/chains` gives each chain with `lastIcv`, `lastHash`, `lastNumber`, `count` and
+  `next: {icv, pih}`. `POST …/chains/<id>/reset` empties one, so the next invoice starts at ICV 1 with the first-PIH
+  value.
+
+### AI.10 Faults
+
+Per request, send `X-Hub-Scenario: <fault>` (the first comma-separated value counts; a fault that does not apply to
+the endpoint is ignored). As a rule: `POST …/einvoice/faults` or MCP `set_einvoice_fault`. A run's rules (§N) are
+checked before project rules, then the oldest first. The first matching rule is used and counts down `times`.
+
+| Fault | Endpoints | Answer |
+|---|---|---|
+| `warning[:CODE]` | invoice endpoints | The invoice is checked normally and a warning is added: `202` unless there are errors (default code `BR-KSA-08`) |
+| `reject[:CODE]` | invoice endpoints | `400 NOT_REPORTED` / `NOT_CLEARED` (or the compliance shape) with that error (default `BR-KSA-26`) |
+| `duplicate` | reporting, clearance | `409` on reporting, `208` on clearance |
+| `unauthorized` | all | `401` |
+| `clearance_off` | clearance | `303` |
+| `otp_invalid`, `otp_expired` | `/compliance`, renewal | `400 Invalid-OTP` / `Expired-OTP` |
+| `not_compliant` | `POST /production/csids` | `400 Missing-ComplianceSteps` |
+| `renewal_not_compliant` | renewal | `428 {code: "Renewal-Not-Compliant", message}` |
+| `too_large` | all | `413` |
+| `rate_limited[:secs]` | all | `429` + `Retry-After` (default 60) |
+| `server_error`, `unavailable`, `gateway_timeout` | all | `500`, `503`, `504` |
+| `timeout` | all | Holds the request for `STUBYARD_TIMEOUT_HOLD_MS`, then closes the connection without an answer |
+| `slow:<ms>` | all | Answers normally after the delay |
+| `none` | all | In a header: no header fault (rules still apply). As a rule: the matching request gets no fault |
+
+`CODE` must be a code from the rule catalog (case does not matter). An unknown fault or code answers `400`, in the
+header as well as in a rule.
+
+Rule body: `{fault, instance?, run?, endpoint?, docType?, number?, seller?, csid?, times?}`. `endpoint` is one of
+`compliance`, `compliance_invoices`, `csids`, `csids_renew`, `reporting`, `clearance`. `docType` is `standard` or
+`simplified`, `number` the invoice number (`cbc:ID`), `seller` the seller VAT number, and `csid` a CSID id, token or
+request id. Without `times` the rule applies to every matching request. Without `instance` it applies to every
+instance of the project.
+
+On an invoice endpoint a fault answer (except `warning` and `slow`) is stored as an invoice with status `FAULT` and
+`fault` set, and the chain does not advance. In the traffic log a fault answer with a status of 300 or more (and
+the timeout) has the outcome `forced_error`.
+
+### AI.11 Invoices, statuses and the traffic log
+
+Each request to an invoice endpoint is stored with the parsed fields (number, uuid, type, ICV, PIH, both hashes,
+seller, buyer, totals), `validation`, `lint`, `lintLevel`, `fault`, `duplicateOf`, the XML, the cleared XML and the
+request headers (Authorization redacted).
+
+| Status | Meaning |
+|---|---|
+| `REPORTED`, `NOT_REPORTED` | Reporting accepted (200 / 202) or rejected (400) |
+| `CLEARED`, `NOT_CLEARED` | Clearance accepted or rejected |
+| `PASS`, `WARNING`, `ERROR` | Compliance checks: the `validationResults` status. `ERROR` is also used for a `401`, `406` or `303` refusal |
+| `DUPLICATE` | A `409` / `208` answer |
+| `FAULT` | A fault answer |
+
+Traffic log: requests under `/einvoice/` are logged with `resolved {kind: "einvoice", preset, project, instance, env,
+endpoint, csidId, invoiceId, fault, status, invoiceStatus, number, docType, typeCode}` (and `stamp:
+"stubyard-fake"` when a cleared invoice was stamped). The `Authorization` header and every `"secret"` in the answers
+(`/compliance`, `/production/csids`) are redacted in the log. An unknown project or instance answers `404` with a hint.
+
+### AI.12 REST API
+
+All paths are below `/api/projects/<p>/einvoice`. Reading needs `project.view`. Instances, CSIDs, OTPs and faults need
+`project.providers` to change. `GET …/instances/:id/connect` and `GET …/csids/:id` (the CSID with its certificate and
+CSR) need `project.providers` too. Deleting invoices, resetting chains, `POST /sample` and `POST /reset` need
+`walkthroughs.run`; `POST /validate` needs only `project.view`. List routes take `?run=` (key or id).
+
+| Method | Path | Notes |
+|---|---|---|
+| `GET` | `` (the base) | Overview: `instances`, `csids {active, compliance, production}`, `chains`, `faults` (active rules), `lastInvoiceAt` |
+| `GET`, `POST` | `/instances` | List; create `{slug?, name?, enabled?, config?}` → `201` |
+| `GET`, `PATCH`, `PUT`, `DELETE` | `/instances/:id` | By slug or id. The view has `config` (no CA key; `hasCaKey`) and `urls`. `DELETE` → `204` |
+| `POST` | `/instances/:id/otp` | `201 {otp, expiresAt}`, valid one hour (memory only: lost on restart) |
+| `GET` | `/instances/:id/connect` | `{preset, env, csrTemplate, urls, dotenv, firstPih, snippets}` |
+| `GET` | `/instances/:id/ca.pem` | The fake CA certificate (`?download=0` shows it inline) |
+| `GET` | `/csids` | `?instance`, `kind` (`compliance`, `production`, `demo`), `status` (`active`, `superseded`, `revoked`, `expired`), `run`. CCSIDs have `progress {done, needed, kinds}`. The list includes `secret` (the dashboard shows it) |
+| `GET` | `/csids/:id` | With `certPem` and `csrPem` |
+| `POST` | `/csids/:id/revoke`, `/csids/:id/expire` | The next call with that CSID gets `401` |
+| `GET` | `/invoices` | Newest first. `?instance`, `run`, `endpoint`, `status` (comma separated), `docType`, `seller`, `number`, `after` (cursor: an invoice id), `since`, `limit` (default 100, max 1000). Header `x-stubyard-cursor` |
+| `GET` | `/invoices/wait` | Long poll: the filters above plus `lookback` (seconds, default 10; in a run, since its start), `count`, `exactly`, `timeout` (default 30, max 120), `settle` (default 2). `{timedOut, invoices, cursor}` |
+| `GET` | `/invoices/:id` | With `xml`, `clearedXml` and `chain {id, vatNumber, egsKey, scope}` |
+| `GET` | `/invoices/:id/xml` | The XML; `?cleared=1` the stamped copy; `?download=1` |
+| `DELETE` | `/invoices` | `?instance`, `run` → `{deleted}`. CSIDs, chains and faults stay |
+| `GET` | `/chains` | `?instance`, `scope` |
+| `POST` | `/chains/:id/reset` | AI.9 |
+| `GET`, `POST`, `DELETE` | `/faults` | List; add (AI.10) → `201`; clear the run's rules (`?run`) or the project-wide ones |
+| `DELETE` | `/faults/:id` | `204` |
+| `GET` | `/lint` | AI.8 |
+| `POST` | `/validate` | A dry run, nothing stored, no chain check: `{xml (text or base64) or invoice (base64), invoiceHash?, uuid?, endpoint?, instance?}` → `{instance, checks, status, validationResults, findings, lint, lintLevel, parsed, extracted}`. Uses the instance's `checks` (default: the first instance, else `full`) and the `einvoice` clock |
+| `POST` | `/sample` | AI.13 |
+| `POST` | `/reset` | Invoices, chains and run CSIDs are deleted; rule hits go back to 0. Instances, other CSIDs and rules stay |
+
+`GET /api/einvoice-reference` (any signed-in user): `rules`, `faults`, `faultKinds`, `lint`, `breaks`, `envs` (with
+the CSR templates), `routes`, `docKinds`, `firstPih`, `configDefaults` and snippets with placeholders.
+
+Events: `einvoice.changed` (instances, CSIDs, OTPs, invoices, chains, rules).
+
+### AI.13 Samples and dry runs
+
+`POST …/einvoice/sample` (MCP `einvoice_sample`) builds a signed invoice with a QR from the instance's **demo EGS**.
+The demo EGS has a certificate issued by the instance CA and a `demo` CSID that reporting and clearance accept.
+
+Body: `{instance?, type: "simplified" | "standard", kind: "388" | "381" | "383", icv?, pih?, number?, issueAt?,
+billingRef?, reason?, lang?: "ar" | "en", break?: [...]}`. Defaults: simplified, 388, ICV 1, the first-PIH value,
+number `SME00001` (from the ICV), an Arabic seller name. A credit or debit note gets a billing reference and a reason.
+
+Answer: `{instance, type, kind, breaks, expect, xml, invoice (base64), invoiceHash, uuid, endpoint (reporting or
+clearance URL), egs {vat, egsSerial, certPem}, auth {binarySecurityToken, secret}}`. `expect` lists the code each
+break should cause:
+
+| Break | Expected code | What it changes |
+|---|---|---|
+| `total-mismatch` | `BR-CO-15` | TaxInclusiveAmount and PayableAmount 1.00 too high (the QR follows the XML) |
+| `line-vat` | `BR-KSA-51` | The first line's VAT (and RoundingAmount) 0.01 too high |
+| `pih-wrong` | `einv.pih-mismatch` | The PIH is not the previous hash |
+| `icv-gap` | `einv.icv-gap` | The ICV skips one value |
+| `tamper-after-sign` | `invalid-signature` | An item name edited after signing (the hash is recomputed) |
+| `qr-total` | `QRCODE_INVALID` | QR tag 4 is 1.00 too high |
+| `no-signature` | `BR-KSA-60` | No UBLExtensions and no `cac:Signature` |
+| `vat-14-digits` | `BR-KSA-39` | The seller VAT number has 14 digits |
+| `building-3-digits` | `BR-KSA-37` | The seller building number has 3 digits |
+| `postal-4-digits` | `BR-KSA-66` | The seller postal code has 4 digits |
+| `first-pih-raw` | `einv.first-pih-variant` | The PIH is base64 of the raw `sha256("0")` |
+| `minified-hash` | `invalid-invoice-hash` | The `invoiceHash` is computed over the minified XML (`einv.hash-variant`) |
+| `wrong-uuid` | `invalid-uuid` | The body `uuid` is not the XML's |
+
+The chain breaks (`pih-wrong`, `icv-gap`) only show up when the sample is sent after an earlier invoice of the demo
+chain.
+
+`POST …/einvoice/validate` (MCP `validate_einvoice`) checks any invoice XML without sending or storing anything.
+
+### AI.14 MCP tools
+
+| Tool | Arguments |
+|---|---|
+| `list_einvoice_instances` (read-only) | `project` |
+| `create_einvoice_instance` | `project`, `slug`, `name`, `config` |
+| `issue_einvoice_otp` | `project`, `instance`, `run` |
+| `list_einvoice_csids` (read-only) | `project`, `instance`, `run`, `kind`, `status` |
+| `list_einvoices` (read-only) | `project`, `instance`, `run`, `endpoint`, `status`, `doc_type`, `seller`, `number`, `after`, `since`, `limit` |
+| `get_einvoice` (read-only) | `project`, `id` |
+| `wait_for_einvoice` (read-only) | the `list_einvoices` filters plus `lookback`, `count`, `exactly`, `timeout`, `settle` |
+| `einvoice_lint` (read-only) | `project`, `run` |
+| `validate_einvoice` (read-only) | `project`, `xml`, `invoice_hash`, `uuid`, `endpoint`, `instance` |
+| `einvoice_sample` | `project`, `instance`, `type`, `kind`, `break`, `icv`, `pih`, `number`, `lang` |
+| `set_einvoice_fault` | `project`, `fault`, `instance`, `run`, `endpoint`, `doc_type`, `number`, `seller`, `csid`, `times` |
+| `clear_einvoice_faults` (destructive) | `project`, `run` |
+| `list_einvoice_chains` (read-only) | `project`, `instance`, `scope` |
+| `reset_einvoice_chain` (destructive) | `project`, `chain` |
+| `reset_einvoices` (destructive) | `project`, `run`, `instance` |
+
+A typical agent loop: `create_einvoice_instance` → point the app at `urls.envBase` → run the flow →
+`wait_for_einvoice {status: "REPORTED,CLEARED"}` → `einvoice_lint` → fix → repeat. To try a fix before sending,
+use `validate_einvoice`.
+
+### AI.15 Test runs, clock, export, retention
+
+- **Runs (§N):** `/run/<key>/einvoice/…` or `X-Hub-Run` puts the invoices, CSIDs and fault rules in the run. Purging
+  the run (stop with purge) deletes them. Chains are not per run. The run report has an `einvoice` block
+  `{invoices, byStatus, lintErrors, csidLintErrors}` when the run sent invoices or has CSID lint errors.
+- **Clock (§X):** the `einvoice` feature shifts dashboard OTP expiry, PCSID expiry, `BR-KSA-04` (issue date in the
+  future) and the 24-hour duplicate window. Example: `PUT …/time {"offsets": {"einvoice": "+366d"}}` expires a fresh PCSID. The PCSID expiry
+  uses the project offset, not a run's.
+- **Export / import (§K):** instances (config without the CA key) and project fault rules are exported. With
+  `?secrets=1` the CA key and the active production CSIDs (not run CSIDs) are exported too, so an imported project
+  keeps working without onboarding again. Without secrets, import generates a new CA and warns that the EGS must be
+  onboarded again. Invoices, chains, compliance CSIDs and run rules are test data and are not exported.
+- **Retention (§L):** stored invoices older than the retention period are deleted (`einvoicesPurged` in the
+  retention report). CSIDs, chains and rules are not. A project reset is `POST
+  …/einvoice/reset` (AI.12).
+- **Dashboard:** **Providers → E-invoicing (ZATCA)** (instances, Connect, settings, OTP, CA download) and
+  **Simulate → E-invoicing** (`/p/<project>/einvoice`, tabs Invoices, Onboarding, Chains, Faults, Checks, Connect).
+  GUIDE §17.
+
+## AJ. Nafath
+
+A project can have fake **Nafath** instances. Nafath is the Saudi national SSO run by Elm: the app sends a national ID,
+the person opens the Nafath app on their phone, picks the 2-digit number the app shows, and the app learns the result
+by polling or from a signed callback. stubyard fakes Nafath's MFA API on the real paths, so the app only changes its
+base URL (or keeps it, in host mode). stubyard never calls Elm.
+
+What you get:
+- **The MFA API:** `POST /api/v1/mfa/request`, `POST /api/v1/mfa/request/status`, `GET /api/v1/mfa/request/info` and
+  `GET /api/v1/mfa/jwk`, with Nafath's statuses (`WAITING`, `COMPLETED`, `REJECTED`, `EXPIRED`) and error codes.
+- **Test users with a national ID or Iqama number** and optional identity attributes, which become the token's
+  person claims.
+- **The "Nafath app"** in five places: a card in the user's workspace on the dashboard, a prompt in the Chrome
+  extension's walkthrough, the MCP tool `approve_nafath`, the REST API and the SDK. Or an automatic decision after a
+  delay.
+- **Signed callbacks:** RS256 JWTs signed with a key per instance, verifiable against the instance's JWK set, with
+  retries and key rotation.
+- **Faults:** rejections, wrong numbers, expiry, an already active transaction, 503, 429, 403, timeouts, slow answers,
+  bad signatures, an unknown `kid`, missing or duplicate callbacks.
+- **Lax and strict modes:** lax (the default) accepts wrong credentials and unknown IDs with a warning; strict answers
+  with Nafath's errors.
+
+Elm keeps the real API documentation behind registration. The paths, headers, statuses, error codes, hosts, the
+200-second lifetime and the claim names come from two independent open-source clients (laravel-nafath and nafath-php);
+see `docs/plans/research-nafath.md`. **These behaviours are assumptions** (stubyard's choice where the sources disagree
+or say nothing):
+- the callback body `{transId, requestId, status, token}` (`callbackFields: "compat"` adds `transactionId`, the field
+  laravel-nafath reads);
+- a REJECTED callback carries a signed token with `status: "REJECTED"` and no person claims; EXPIRED sends no callback
+  unless `callbackOnExpired` is on;
+- RS256 tokens; the token claims `iss`, `aud` (the APP-ID), `jti`, a one-hour `exp`, and `status`, `transId`,
+  `requestId` and `service` in the token;
+- `random` is a 2-digit string and `transId` a UUID; the fake app shows three numbers (the right one and two decoys);
+- the `/info` answer `{status, transId, person}`, and `/info` on a REJECTED transaction answering `400-034-053`;
+- a wrong number rejects the transaction (reason `wrong_number`), with an optional cooldown;
+- the bodies of the errors without a Nafath code (`400`, `403`, `429`, `503`) and every `message` text;
+- the Luhn check digit of national IDs (the rule of public validators, not checked against an official source);
+- any `service` value is accepted (strict mode checks `config.services` when it is set); there are no rate limits
+  except the `rate_limit` fault.
+
+Limits (not built yet):
+- **No web (OIDC) flow.** `GET /api/v2/oidc/session` and `POST /api/v2/oidc/jwt` are not served (they answer `404 No
+  Mapping Rule matched`). `401-033-024` is only used by `/info` while the transaction is WAITING.
+- **The related Saudi and GCC APIs are not built:** mock template packs with per-user data, Yakeen, Wathq, National
+  Address, UAE Pass, Absher / Elm OTP, and a storyboard login recipe for Nafath.
+- The run report has no Nafath block; the traffic log and the REST list are the record.
+
+### AJ.1 Set up an instance and connect your app
+
+Use **Providers → Nafath → Add**, MCP `create_nafath_instance`, or:
+
+```bash
+curl -s -X POST http://localhost:4000/api/projects/hyper/nafath/instances -H 'content-type: application/json' \
+  -d '{"config":{"callbackUrl":"http://host.docker.internal:3000/nafath/callback"}}' | jq '{appId, appKey, urls}'
+```
+
+Body: `{slug?, name?, appId?, appKey?, strict?, enabled?, config?}`. The slug defaults to `nafath` (then `nafath-2`,
+…). Every instance gets its own **APP-ID** (a UUID unless you give one; unique across the whole stubyard, because host
+mode finds the instance by it), **APP-KEY** (32 hex characters unless you give one) and RSA signing key. Creating the
+project's **first** instance gives every test user without a national ID one (AJ.8).
+
+The answer's `urls`:
+
+| URL | Value |
+|---|---|
+| `base` | `http://localhost:4000/nafath/hyper/nafath`: replaces `https://nafath.api.elm.sa` (or `https://rabet-nafath.api.elm.sa`) |
+| `request`, `status`, `info`, `jwk` | `base` + `/api/v1/mfa/request`, `/api/v1/mfa/request/status`, `/api/v1/mfa/request/info`, `/api/v1/mfa/jwk` |
+| `sandboxBase`, `stagingBase` | `base` + `/nafath-sandbox` and `base` + `/stg`: the real environment prefixes, accepted in front of `/api/v1/…` |
+
+`GET …/nafath/instances/<i>/connect` (needs `project.providers`; also the instance's **Connect** tab and the
+`nafath-<instance>` section of **Connect your app**) returns the URLs, the credentials, a `.env` block (`NAFATH_BASE_URL`, `NAFATH_APP_ID`,
+`NAFATH_APP_KEY`, `NAFATH_JWK_URL`), the base URL for each place the app may run (this machine, Docker containers, …),
+the host mode settings and these snippets:
+- **Node** (`fetch` + `jose`): request, poll, verify the callback token with `createRemoteJWKSet`.
+- **Laravel** (`devmahmoudmustafa/laravel-nafath`): set the package's base URL to `base`; the endpoint paths stay.
+- **PHP** (`hamada-emam-tech/nafath-php`): set the client's base URL to `base`.
+- **curl**, and a note about the callback (in real Nafath, Elm registers the callback URL for you; here it is
+  `config.callbackUrl`).
+
+### AJ.2 The MFA API
+
+```
+/nafath/<project>/<instance>/api/v1/mfa/…
+/nafath/<project>/<instance>/nafath-sandbox/api/v1/mfa/…      (also /stg/…)
+/run/<key>/nafath/<project>/<instance>/…                       (a test run, §N; X-Hub-Run works too)
+https://nafath.api.elm.sa/api/v1/mfa/…                         (host mode, AJ.12; also rabet-nafath.api.elm.sa)
+```
+
+Headers: `APP-ID`, `APP-KEY` and `Content-Type: application/json`. Real Nafath also expects `X-Forwarded-For` (the end
+user's IP); strict mode notes a warning when it is missing.
+
+| Method and path | Input | Answer |
+|---|---|---|
+| `POST /api/v1/mfa/request` | query `local` (`ar` / `en`) and `requestId`; body `{nationalId, service}` | `200 {transId, random}` |
+| `POST /api/v1/mfa/request/status` | body `{nationalId, transId, random}` | `200 {status}`: `WAITING`, `COMPLETED`, `REJECTED` or `EXPIRED` |
+| `GET /api/v1/mfa/request/info` | query `transId`, `random`, `nationalId` | `200 {status, transId, person}` once COMPLETED, an error otherwise (below) |
+| `GET /api/v1/mfa/jwk` | none (credentials are not checked) | `200 {keys: [{kty: "RSA", use: "sig", alg: "RS256", kid, n, e}]}`: the active key and the retired ones |
+
+Any other method or path, and an unknown environment prefix, answers `404 {"message": "No Mapping Rule matched"}`, as
+the real gateway does. An unknown project or instance answers the same with a `hint`.
+
+```bash
+B=http://localhost:4000/nafath/hyper/nafath
+H=(-H "APP-ID: $APP_ID" -H "APP-KEY: $APP_KEY" -H 'content-type: application/json' -H 'X-Forwarded-For: 203.0.113.7')
+curl -s -X POST "$B/api/v1/mfa/request?local=en&requestId=8d0e4f1a" "${H[@]}" -d '{"nationalId":"1000000008","service":"Login"}'
+# → {"transId":"5b8f2c3e-0d6a-4f39-9a51-2f0d7c1e9b44","random":"42"}
+curl -s -X POST "$B/api/v1/mfa/request/status" "${H[@]}" \
+  -d '{"nationalId":"1000000008","transId":"5b8f2c3e-0d6a-4f39-9a51-2f0d7c1e9b44","random":"42"}'
+# → {"status":"WAITING"}   (COMPLETED once the person picks 42)
+curl -s "$B/api/v1/mfa/request/info?transId=5b8f2c3e-0d6a-4f39-9a51-2f0d7c1e9b44&random=42&nationalId=1000000008" "${H[@]}"
+# → {"status":"COMPLETED","transId":"5b8f…","person":{"nin":"1000000008","firstName":"محمد",…,"isMinor":false}}
+```
+
+`person` has the same person claims as the token (AJ.5).
+
+**Rules of a transaction:**
+- **One at a time.** A second request for a national ID that has a WAITING transaction on the same instance answers
+  `400-034-050`, in both modes.
+- **Lifetime:** `config.ttlSeconds` (default 200, as in real Nafath) on the project's `auth` clock (AJ.13). Expiry is
+  lazy: a WAITING transaction past `expiresAt` becomes EXPIRED when anything reads it (`/status`, `/info`, the REST
+  API, the dashboard). There is no background sweeper.
+- **Status lag:** with `config.statusLagMs`, `/status` and `/info` keep answering WAITING this long after the decision
+  (laravel-nafath notes a 20-30 s lag in real Nafath). Default 0.
+- **Polls** are counted on the transaction (`polls`).
+
+**Errors** have the body `{code, message, reference}` (`reference` is a new UUID per answer):
+
+```json
+{ "code": "400-034-050", "message": "There is an active transaction for this national ID", "reference": "0c3e…" }
+```
+
+| Status | `code` | When |
+|---|---|---|
+| `400` | `400-034-050` | A WAITING transaction exists for the ID; a new request within `wrongNumberCooldownSeconds` after a wrong number; the `already_active` fault |
+| `400` | `400-034-051` | `/info` on an EXPIRED transaction |
+| `400` | `400-034-053` | An unknown `transId` (or one of another instance) on `/status` and `/info`; `/info` on a REJECTED transaction. Strict: an invalid or unknown national ID on `/request`; a `nationalId` or `random` that does not match the transaction |
+| `401` | `401-033-024` | `/info` while the transaction is WAITING (also during `statusLagMs`) |
+| `400` | `400` | No `nationalId`. Strict: no `service`, or a `service` not in `config.services` |
+| `403` | `403` | Strict: a wrong `APP-ID` or `APP-KEY`. Both modes: the `invalid_credentials` fault. Host mode: no instance has the APP-ID |
+| `429` | `429` | The `rate_limit` fault |
+| `503` | `503` | The `down` fault, or the instance is disabled (`enabled: false`) |
+| none | none | The `timeout` fault: the request is held for `STUBYARD_TIMEOUT_HOLD_MS` (default 120 s), then the connection closes without an answer |
+
+**Lax mode** (`strict: false`, the default) lets these through and lists them in the traffic log's
+`resolved.warnings`: a wrong or missing APP-ID / APP-KEY, an ID that is not a valid national ID, an ID no test user has
+(the request is **unassigned**: it has no user and shows on the instance's Requests tab and under
+`?user=unassigned`), a missing `service` or one outside `config.services`, and a `nationalId` or `random` on
+`/status` / `/info` that does not match the transaction.
+
+### AJ.3 The person's side: decide a request
+
+A WAITING request is decided by "the person in the Nafath app". The request has the number the app shows (`random`)
+and `choices`: that number and two others, shuffled. Picking the right one gives COMPLETED; picking another gives
+REJECTED with reason `wrong_number`; Reject gives REJECTED with reason `rejected`.
+
+- **Dashboard:** the user's workspace shows a **Nafath** card while the user has a WAITING request: the service, a
+  countdown, the three numbers and **Reject**. The **Nafath** tab (`?view=nafath`) lists the user's requests with
+  status, number (and a wrong pick), who decided, callback attempts and the decoded token. **Providers → Nafath →
+  Requests** lists every request of the instance, unassigned ones included, with Approve, the three numbers, Reject
+  and Resend callback.
+- **Chrome extension:** while a walkthrough is active, a WAITING request of one of its actors shows above the step
+  card in the on-page widget and on the side panel's Walkthrough screen, with the three numbers and Reject. It polls
+  every 2 s and goes away once the request is decided (anywhere) or expires.
+- **MCP:** `approve_nafath {project, user}` waits up to `wait_seconds` (default 10) for the user's WAITING request and
+  picks the right number; `decision: "reject"` or `"wrong_number"` gives the other outcomes (AJ.10).
+- **REST:** `POST …/nafath/requests/<id>/choose {number}`, `…/approve` and `…/reject` (AJ.9). `<id>` is the request
+  id or the `transId`. A request that is no longer WAITING answers `409`.
+- **SDK:** `waitForNafathRequest`, then `chooseNafathNumber` (AJ.11).
+- **Automatic:** `config.autoDecision` (`approve`, `reject`, `wrong_number` or `expire`) decides every request by
+  itself after `config.autoDelayMs` (default 3000 ms); the default is `none`. The fault rules `approve[:<ms>]` and
+  `rejected[:<ms>]` do the same for matching requests only (AJ.7).
+
+`decidedBy` records who decided: `person` (dashboard, extension, MCP, REST, SDK), `auto` (the auto-decision),
+`rule:<id>` (a fault rule) or `expiry`. Delayed decisions are scheduled actions (`nafath.decide`, §W), so they survive a
+restart; one that finds the request already decided does nothing.
+
+Without the app, `POST …/nafath/requests {user, instance?, service?}` starts a request for a test user (credentials
+are not checked; `409` when one is already WAITING).
+
+### AJ.4 Callbacks
+
+When `config.callbackUrl` is set, stubyard POSTs the result there on COMPLETED and REJECTED (and on EXPIRED with
+`config.callbackOnExpired`):
+
+```json
+{ "transId": "5b8f2c3e-…", "requestId": "8d0e4f1a", "status": "COMPLETED", "token": "eyJhbGciOiJSUzI1NiIs…" }
+```
+
+`config.callbackFields: "compat"` adds `"transactionId"` (the same value as `transId`). `requestId` is the query
+parameter of the request, or `null`.
+
+- **Delivery:** through the outbound allowlist (§M), logged in the traffic log as `purpose: "Nafath callback"`
+  (`resolved.kind: "nafath-callback"`) under the request's row. Any 2xx answer counts as delivered.
+- **Retries:** a failed attempt (non-2xx, network error, timeout) is retried after 5 s, 30 s and 120 s (four attempts
+  in all), as scheduled actions `nafath.callback` (§W). A URL the allowlist blocks is not retried.
+- **Attempts** are stored on the request (`callback: [{at, url, status, error, attempt, logId, duplicate?}]`) and
+  shown on the dashboard.
+- **Resend:** `POST …/nafath/requests/<id>/callback/resend` (or **Resend callback** on the Requests tab) sends a fresh
+  first attempt with its own retries; faults do not apply to it.
+- **Faults:** `no_callback` records an attempt marked "Not sent" and sends nothing; `duplicate_callback` delivers the
+  same body twice.
+
+### AJ.5 Tokens and the JWK set
+
+The token is an RS256 JWT with the header `{alg: "RS256", kid, typ: "JWT"}`, signed with the instance's active key.
+The payload of a COMPLETED request:
+
+```json
+{ "iss": "http://localhost:4000/nafath/hyper/nafath", "aud": "<APP-ID>", "iat": 1764150000, "exp": 1764153600,
+  "jti": "…", "status": "COMPLETED", "transId": "…", "requestId": "…", "service": "Login",
+  "nin": "1000000008",
+  "firstName": "محمد", "fatherName": "عبدالله", "grandFatherName": "أحمد", "familyName": "الحربي",
+  "englishFirstName": "Mohammed", "englishSecondName": "Abdullah", "englishThirdName": "Ahmed", "englishLastName": "Alharbi",
+  "nationality": "Saudi Arabia", "nationalityCode": "SA", "dateOfBirthG": "14-03-1988", "gender": "M",
+  "idExpiryDateG": "02-09-2029", "isMinor": false }
+```
+
+- `nin` for a citizen (an ID starting with `1`), `iqamaNumber` for a resident (`2`); never both.
+- A REJECTED token has `status: "REJECTED"` and no person claims. An EXPIRED callback (with `callbackOnExpired`) gets
+  a fresh token of the same kind.
+- `requestId` and `service` are left out when the request had none. `iat` is on the `auth` clock; `exp` is `iat` +
+  3600 s.
+- Person claims come from the test user's `identity` (AJ.8). Anything missing is derived from the user's name and,
+  deterministically, from the ID: Arabic spellings of common names, a father's and a grandfather's name, a family
+  name, `SA` for citizens and a stable nationality for residents, a date of birth, an ID expiry 1-5 years ahead, and
+  the gender from the first name. An unassigned request gets the claims derived from the ID alone.
+
+Verify the token against `GET <base>/api/v1/mfa/jwk` by `kid`, with the APP-ID as the audience:
+
+```js
+import { createRemoteJWKSet, jwtVerify } from 'jose';
+const jwks = createRemoteJWKSet(new URL(process.env.NAFATH_JWK_URL));
+const { payload } = await jwtVerify(body.token, jwks, { audience: process.env.NAFATH_APP_ID });
+```
+
+**Key rotation:** `POST …/nafath/instances/<i>/keys/rotate` adds a new active key; the old ones become `retired` and
+stay in the JWK set, so tokens already issued still verify. `{"dropOld": true}` removes every old key: tokens signed
+with them stop verifying. A client that caches the JWK set must refetch it when it sees an unknown `kid`. The
+instance's Connect tab has **Rotate key** and **Rotate and drop old**. The API never shows private keys.
+
+### AJ.6 Instance config
+
+Set `config` on create, with `PATCH …/nafath/instances/<i> {config: {…}}` (merged; a bad value answers `400`), or on the
+instance's **Settings** tab:
+
+| Field | Default | What it does |
+|---|---|---|
+| `callbackUrl` | `null` | Where COMPLETED / REJECTED callbacks go. `null` or empty: no callback, the app polls |
+| `ttlSeconds` | `200` | Transaction lifetime on the `auth` clock (1 to 86 400) |
+| `autoDecision` | `none` | `approve`, `reject`, `wrong_number` or `expire`: decide every request by itself |
+| `autoDelayMs` | `3000` | Delay of the auto-decision (0 to 3 600 000; 0 decides at once, before `/request` answers) |
+| `services` | `[]` | Allowed `service` values (up to 50; a comma separated string works too). Empty: any. Checked in strict mode; lax notes a warning |
+| `callbackFields` | `default` | `compat` adds `transactionId` to the callback body |
+| `callbackOnExpired` | `false` | Also send a callback (with a token) for EXPIRED |
+| `wrongNumberCooldownSeconds` | `0` | After a wrong number, a new request for the same ID within this many seconds answers `400-034-050` |
+| `statusLagMs` | `0` | `/status` and `/info` keep answering WAITING this long after the decision (0 to 600 000) |
+
+Instance fields: `name`, `slug`, `appId` (1-120 letters, digits, `.`, `_` or `-`; `409` when another instance on this
+stubyard has it), `appKey` (1-200 characters, no spaces), `strict` (default `false`) and `enabled` (default `true`;
+`false` makes `/request`, `/status` and `/info` answer `503`; the JWK set stays served).
+
+### AJ.7 Faults
+
+A fault rule makes the next matching requests fail or decide on purpose. Add one with `POST …/nafath/faults`, MCP
+`set_nafath_fault` or the instance's **Faults** tab:
+
+```bash
+curl -s -X POST http://localhost:4000/api/projects/hyper/nafath/faults -H 'content-type: application/json' \
+  -d '{"fault":"rejected:2000","user":"customer1","times":1}'
+```
+
+Body: `{fault, instance?, user?, nationalId?, service?, times?, run?}`. `times` limits the rule to the next N uses
+(default: every request). A rule inside a run (`run`, `?run=` or `X-Hub-Run`) only matches that run's requests and is
+deleted when the run is purged. Run rules are tried before project rules; the first rule whose fault acts at the current stage is
+used and consumed. `"fault": "none"` clears the rules (of the run or user, if given) and answers `{cleared: true}`.
+
+| Fault | Stage | Effect |
+|---|---|---|
+| `rejected[:<ms>]` | request | The person rejects: REJECTED at once, or after `<ms>` |
+| `approve[:<ms>]` | request | The person approves: COMPLETED at once, or after `<ms>` |
+| `expired` | request | The transaction is EXPIRED from the start |
+| `wrong_number` | request | The person picks a wrong number: REJECTED, reason `wrong_number` |
+| `already_active` | request | `400-034-050`, even when nothing is waiting |
+| `down` | request, status | `503 Service Unavailable` |
+| `timeout` | request, status | Hold the request (`STUBYARD_TIMEOUT_HOLD_MS`), then close the connection |
+| `slow:<ms>` | request, status | Answer normally after `<ms>` |
+| `rate_limit` | request, status | `429 Too many requests` |
+| `invalid_credentials` | request, status | `403 Invalid APP-ID or APP-KEY`, also in lax mode |
+| `bad_signature` | decide | The token's signature does not verify |
+| `unknown_kid` | decide | The token is signed with a throwaway key whose `kid` is not in the JWK set |
+| `no_callback` | callback | No callback is sent |
+| `duplicate_callback` | callback | The callback is delivered twice |
+| `none` | | Clears the fault rules |
+
+"status" covers `/status` and `/info`; "decide" is the moment the token is signed, "callback" its delivery. On
+`/request`, the error faults (`down`, `timeout`, `rate_limit`, `invalid_credentials`, `already_active`) answer before
+a transaction is created, `slow` delays the answer, and the decision faults act right after the transaction is
+created. List the rules with `GET …/nafath/faults` (`hits`, `remaining`);
+delete one with `DELETE …/nafath/faults/<id>`, or the run's or the project's with `DELETE
+…/nafath/faults[?run=&user=]`.
+
+### AJ.8 Test users: national ID and identity
+
+Test users have two new fields:
+- **`nationalId`**: a Saudi national ID (citizen, starts with `1`) or Iqama number (resident, starts with `2`): 10
+  digits with a Luhn check digit. Unique in the project (`409`); an invalid one answers `400`; `null` clears it.
+- **`identity`**: optional identity attributes, a JSON object of at most 8 KB. The keys read for the Nafath claims are
+  `firstNameAr`, `fatherNameAr`, `grandFatherNameAr`, `familyNameAr`, `englishFirstName`, `englishSecondName`,
+  `englishThirdName`, `englishLastName`, `nationality`, `nationalityCode`, `dateOfBirthG` and `idExpiryDateG`
+  (`dd-MM-yyyy`), `gender` (`M` / `F`) and `isMinor` (boolean). Empty ones are derived (AJ.5).
+
+```bash
+curl -s -X PATCH http://localhost:4000/api/projects/hyper/users/customer1 -H 'content-type: application/json' \
+  -d '{"nationalId":"1000000008","identity":{"englishFirstName":"Sara","gender":"F","dateOfBirthG":"01-07-1990"}}'
+```
+
+- **Generated users** (`POST …/users/generate`, project creation with roles) always get an ID: staff roles are
+  citizens; customers and plain users alternate citizen and resident.
+- **The project's first Nafath instance** gives every user that has none an ID the same way (run users included).
+  There is no other backfill.
+- **Lookup:** anywhere the API takes a user (§A), a 10-digit national ID finds its user before the phone lookup is
+  tried.
+- **Dashboard:** the user form has **National ID / Iqama** with **Generate citizen** / **Generate resident** and a
+  check-digit check, and a **Nafath identity** section (Arabic and English names, nationality, dates, gender, minor).
+- MCP `upsert_test_user` takes `national_id`. Project export and import include both fields.
+
+### AJ.9 REST API
+
+All paths are below `/api/projects/<p>/nafath`. Reading needs `project.view`, except `GET …/connect` (it has the
+APP-KEY), which needs `project.providers` like changing instances and faults; starting, deciding, resending and deleting requests need `walkthroughs.run`. The list
+and wait routes take `?run=` (key or id).
+
+| Method | Path | Notes |
+|---|---|---|
+| `GET` | `` (the base) | Overview: `instances` (with `urls`), `waiting` (count), `faults` (active rules), `reference {faults, faultKinds, statuses, errors, autoDecisions}` |
+| `GET`, `POST` | `/instances` | List; create (AJ.1) → `201` |
+| `GET`, `PATCH`, `PUT`, `DELETE` | `/instances/:instance` | By slug or id. The view has `appId`, `config`, `strict`, `enabled`, `keys` (public part, `kid`, `status`) and `urls`; the APP-KEY (`appKey`) is only in the create, `PATCH` and `PUT` answers and in `/connect` (the overview, list, `GET` and `keys/rotate` leave it out). `DELETE` → `204`, and cancels the pending decisions and callbacks of its requests |
+| `GET` | `/instances/:instance/connect` | AJ.1 |
+| `POST` | `/instances/:instance/keys/rotate` | `{dropOld?}` (AJ.5) |
+| `GET` | `/requests` | Newest first. `?user` (any user reference, or `unassigned`), `status` (comma separated), `instance`, `nationalId`, `run`, `limit` (default 100, max 500) |
+| `POST` | `/requests` | Start one without the app: `{user, instance?, service?, run?}` → `201` (AJ.3) |
+| `DELETE` | `/requests` | `?user`, `run` → `{deleted, schedulesCancelled}`. Instances and fault rules stay |
+| `GET` | `/requests/wait` | Long poll for the first matching request newer than `after` (a request id). Filters `user`, `nationalId`, `instance`, `status`, `run`. Without `after`: with `status`, any matching request; without it, those of the last `lookback` seconds (default 10). `timeout` in seconds (default 30, max 120). `{timedOut, request, cursor}` |
+| `GET` | `/requests/:id` | By id or `transId` |
+| `POST` | `/requests/:id/choose` | `{number}`: the right one → COMPLETED, another → REJECTED (`wrong_number`) |
+| `POST` | `/requests/:id/approve`, `/requests/:id/reject` | COMPLETED / REJECTED (`rejected`) |
+| `POST` | `/requests/:id/callback/resend` | A fresh attempt 1 (AJ.4); `409` while WAITING or without a callback URL |
+| `POST` | `/requests/:id/decide`, `/requests/:id/callback/deliver` | Targets of the schedule actions `nafath.decide` and `nafath.callback` |
+| `GET`, `POST`, `DELETE` | `/faults` | List (`?run`); add (AJ.7) → `201`; clear (`?run`, `user`) → `{deleted}` |
+| `DELETE` | `/faults/:id` | `204` |
+
+A request: `{id, instanceId, testUserId, runId, transId, random, choices, nationalId, service, locale, requestId,
+status, reason, decidedBy, chosen, token, callback, logId, polls, createdAt, expiresAt, expiresInSeconds,
+decidedAt}`. `reason` is `rejected`, `wrong_number` or `expired`. `expiresAt` is on the project's `auth` clock (§X);
+`expiresInSeconds` is the time left on that clock when the server answered (WAITING only, `null` otherwise), so count
+down from it instead of comparing `expiresAt` with your own clock.
+
+Traffic log: requests under `/nafath/` are logged with `resolved {kind: "nafath", project, instance, op (request,
+status, info, jwk), transId, status, user, nationalId, fault?, warnings?}`, or with `error` (the code) on an error
+answer. The `APP-KEY` header is redacted in the log. Event: `nafath.changed` (instances, requests, decisions, expiry,
+callbacks, rules).
+
+### AJ.10 MCP tools
+
+| Tool | Arguments |
+|---|---|
+| `list_nafath_requests` (read-only) | `project`, `user`, `status`, `run`, `limit` |
+| `wait_for_nafath_request` (read-only) | `project`, `user`, `national_id`, `status`, `after`, `timeout_seconds` (default 30, max 120), `run` → `{timedOut, request, cursor}` |
+| `approve_nafath` | `project`, `id` or `user`, `decision` (`approve` by default, `reject`, `wrong_number`), `number`, `wait_seconds` (default 10, max 120), `run` |
+| `set_nafath_fault` | `project`, `fault`, `instance`, `user`, `national_id`, `times`, `run` |
+| `reset_nafath` (destructive) | `project`, `user`, `run` |
+| `create_nafath_instance` | `project`, `slug`, `callback_url`, `auto_decision`, `strict` |
+
+`approve_nafath` acts as the person: without `id` it waits for the WAITING request of `user` (or of the project), then
+taps the right number, or `number` when given (a wrong one fails like `wrong_number`). It answers the decided request
+with its `status`, `reason` and `token`.
+
+A typical agent loop: `create_nafath_instance` → point the app at `urls.base` with the APP-ID / APP-KEY → click "Log in
+with Nafath" in the app → `approve_nafath {user}` → check that the app is logged in. Use `wait_for_nafath_request`
+first to see what the app sent.
+
+### AJ.11 SDK
+
+`@stubyard/client/nafath` (browser-safe, fetch only):
+
+```ts
+import { waitForNafathRequest, chooseNafathNumber, addNafathFault } from '@stubyard/client/nafath';
+const t = { project: 'hyper' };
+// … the app calls POST /nafath/hyper/nafath/api/v1/mfa/request …
+const r = await waitForNafathRequest(t, { user: 'customer1', status: 'WAITING' }); // throws on timeout
+await chooseNafathNumber(t, r.id, r.random);                                      // COMPLETED
+await addNafathFault(t, { fault: 'rejected', user: 'customer1', times: 1 });
+```
+
+Functions: `listNafathInstances`, `createNafathInstance`, `listNafathRequests`, `getNafathRequest`,
+`waitForNafathRequest` (`timeoutMs`, default 30 000; it long-polls in slices of up to 120 s), `approveNafathRequest`,
+`rejectNafathRequest`, `chooseNafathNumber`, `resendNafathCallback`, `listNafathFaults` and `addNafathFault`.
+
+### AJ.12 Host mode (keep the real Elm URL)
+
+For an app whose Nafath base URL is fixed: point `nafath.api.elm.sa` and `rabet-nafath.api.elm.sa` at stubyard
+(`127.0.0.1 nafath.api.elm.sa rabet-nafath.api.elm.sa` in `/etc/hosts`, or the container's `extra_hosts`), add them to
+`STUBYARD_TLS_NAMES`, trust the stubyard CA (§9) and serve stubyard's HTTPS on 443 (or through a proxy). Requests to
+those hosts become `/nafath/_host/…`:
+- The instance is the one whose APP-ID matches the `APP-ID` header, across every project. An unknown APP-ID answers
+  `403`.
+- Without an `APP-ID` header (a JWK fetch, for example) the only instance on the stubyard is used; with several, the
+  answer is `404`.
+- `/nafath-sandbox` and `/stg` work as on the instance URLs. stubyard's own `/api/…` stays reachable on those hosts;
+  Nafath's versioned `/api/v1/…` paths go to the fake.
+
+### AJ.13 Test runs, clock, export, retention
+
+- **Runs (§N):** `/run/<key>/nafath/…` or `X-Hub-Run` puts a request in that run (an unknown or stopped run answers
+  `404`). Without them, a request for a run user goes to that user's run, otherwise to a claim or the default run. The
+  `/status` and `/info` rows of the traffic log follow the request's run. Purging the run deletes its requests and its
+  fault rules.
+- **Clock (§X):** the `auth` feature moves fake Nafath's clock: `expiresAt` and lazy expiry, `decidedAt`, the token's
+  `iat` / `exp`, `statusLagMs` and the wrong-number cooldown. A run override applies to that run's requests. Example:
+  start a request, `PUT …/time {"offsets": {"auth": "+5m"}}`, and the next `/status` answers EXPIRED. `createdAt`
+  stays real time.
+- **Export / import (§K):** instances (APP-ID, `strict`, `enabled`, `config`) and project fault rules are exported.
+  The APP-KEY and the signing keys only travel with `?secrets=1`; import generates whichever is missing and its
+  warning says which (`new APP-KEY and signing key`, `new APP-KEY` or `new signing key`): update the app's APP-KEY
+  and / or refresh its cached JWK set. An APP-ID already used on the
+  importing stubyard gets a new one, with a warning. Requests and run rules are test data and are not exported. Test
+  users' `nationalId` and `identity` are exported with the users.
+- **Retention (§L):** requests older than the retention period are deleted (`nafathPurged` in the retention report).
+  Instances and rules stay. A project reset deletes every request and sets rule hits back to 0; instances, keys and
+  users stay. `DELETE …/nafath/requests` (MCP `reset_nafath`) resets one user's or run's requests and cancels their
+  pending decisions and callbacks.
+- **Dashboard:** **Providers → Nafath** (instances with Connect, Settings, Requests and Faults tabs) and the user
+  workspace's Nafath card and tab. GUIDE §18.
+
+---
+
+## AK. Project modules (which feature areas a project shows)
+
+stubyard has many feature areas (email, SMS, payments, Nafath, storyboards…). A project can pick the ones it uses, so
+the dashboard shows only those: the sidebar, the pickers and the Connect lists. A project without the setting shows
+everything, including areas added in later releases. The API and `create_project` default to everything; the
+dashboard's New project dialog starts with Email + 2FA (`{ "on": ["email", "twofa"] }`) and offers presets for the rest.
+
+What a hidden module takes out of the dashboard:
+
+- its sidebar entries, its Providers tab and its gateways in the add dialogs, and its commands and provider instances in
+  the command palette (Ctrl+K);
+- its sections on **Connect your app** (email, SMS and WhatsApp instances, login providers, storage, Nafath, webhook
+  endpoints), with a line saying how many are hidden;
+- on the overview: the Latest codes strip (no messaging module on), walkthroughs (`storyboards`) and files (`storage`);
+- on a test user's page: the inbox channels of hidden messaging modules (their messages, filter tabs and reply
+  channels), the Latest code / Latest link cards (no messaging module on), the Messages, Push and Nafath tabs, and the
+  2FA (`twofa`) and Nafath cards. A link to a hidden tab (`?view=push`) opens the first tab that is shown.
+
+- **Stored in** `settings.modules` of the project: `{ "on": ["email", "sms", "payments"], "gateways": ["moyasar", "tap"] }`.
+  `settings.modules` absent = everything on. A list only shows the areas in it, so areas added later stay hidden until
+  they are added to the list.
+- **Module ids:** `email`, `sms`, `whatsapp`, `push`, `login`, `twofa`, `nafath`, `payments`, `einvoice`, `storage`,
+  `mocks`, `webhooks`, `llm`, `auto-replies`, `scheduled`, `storyboards`, `runs`, `chat`, `mcp-tester`. Unknown ids
+  answer **400**. The core sections (Overview, Users, Features, Traffic, Connect your app, Settings, Members) are always
+  on and are not modules.
+- **Gateways:** `gateways` is a list of payment gateway ids (the preset ids of §Z, e.g. `moyasar`, `tap`,
+  `stripe-checkout`). It only counts while `payments` is in `on` (it is dropped otherwise). Without `gateways`, every
+  gateway shows. A list that names every gateway is stored as no list, so gateways added later show too. `gateways: []`
+  shows none (the add dialog then points to Settings → Modules).
+- **Display only:** a hidden module still works. Requests to its fake APIs are served and logged, the REST API and MCP
+  tools still reach it, and existing instances and data stay. Turning a module off hides it; it deletes nothing. The one
+  creation-time effect: a new project without `email` gets no default SMTP email instance.
+- **Change it:** `PATCH /api/projects/<slug>` with `{"settings":{"modules":{"on":["email","sms"]}}}`; `{"settings":{"modules":null}}`
+  puts everything back on. Other settings are kept. `settings` on create must be an object (anything else answers
+  **400**). Export and import keep it (an import from a newer release drops the ids it does not know; if that leaves no
+  module although the file named some, the project gets everything; a file with `"on": []` stays empty).
+
+```bash
+curl -s -X POST http://localhost:4000/api/projects -H 'content-type: application/json' \
+  -d '{"name":"Saudi app","settings":{"modules":{"on":["sms","nafath","payments"],"gateways":["moyasar","tap"]}}}'
+```
+
+**MCP:** `create_project` takes an optional `modules`: `{ on, gateways }` (the schema lists the ids). A plain list of
+ids (`["sms","nafath","payments"]`) is accepted too and means `{ on: [...] }`. Omit it for everything. A bad id comes back as a tool error (`stubyard answered 400: modules.on:
+unknown module "…"`). `list_projects` shows each project's `modules`, or `"all"`. There is no MCP tool to change the
+modules of an existing project: use the PATCH above.

@@ -2,8 +2,10 @@ import type { Hub } from '../hub.js';
 import type { Project, ProjectSettings } from '../repos/projects.js';
 import type { RuleInput, RuleOwner } from '../repos/rules.js';
 import { HttpError } from '../util.js';
+import { normalizeModules } from '../projects/modules.js';
 import { LEGACY_NAME } from '../legacy.js';
 import { WaTemplateRepo } from '../messages/wa-templates.js';
+import { SpecRepo, type SpecInput } from '../contracts/repo.js';
 import { getAdapter } from '../providers/adapters/index.js';
 
 /**
@@ -81,6 +83,8 @@ export const EXPORT_SECTIONS: ExportSection[] = [
         password: u.password,
         pinned: u.pinned,
         keep: u.keep,
+        nationalId: u.nationalId,
+        identity: u.identity,
       })),
     import: (ctx, rows) => {
       // Pinned users first, in pin order, so the pinned bar comes back the same.
@@ -97,6 +101,9 @@ export const EXPORT_SECTIONS: ExportSection[] = [
           password: s(r.password),
           pinned: Number(r.pinned) > 0,
           keep: r.keep === true,
+          // Older files have neither.
+          nationalId: s(r.nationalId),
+          identity: r.identity && typeof r.identity === 'object' && !Array.isArray(r.identity) ? (r.identity as Record<string, unknown>) : undefined,
         });
         if (r.id) ctx.ids.set('users', String(r.id), u.id);
       }
@@ -264,6 +271,36 @@ export const EXPORT_SECTIONS: ExportSection[] = [
     },
   },
   {
+    key: 'apiSpecs',
+    table: 'api_specs',
+    export: ({ hub, project }) =>
+      new SpecRepo(hub.db).list(project.id, { withDocument: true }).map((sp) => ({
+        id: sp.id,
+        name: sp.name,
+        role: sp.role,
+        prefix: sp.prefix,
+        mode: sp.mode,
+        options: sp.options,
+        source: sp.source,
+        document: sp.document,
+        openapiVersion: sp.openapiVersion,
+        title: sp.title,
+        apiVersion: sp.apiVersion,
+        warnings: sp.warnings,
+        operations: sp.operations,
+        hash: sp.hash,
+      })),
+    import: (ctx, rows) => {
+      const specs = new SpecRepo(ctx.hub.db);
+      for (const r of rows) {
+        const { id, ...input } = r;
+        const sp = specs.create(ctx.project.id, input as unknown as SpecInput);
+        if (id) ctx.ids.set('specs', String(id), sp.id);
+      }
+      return rows.length;
+    },
+  },
+  {
     key: 'mocks',
     table: 'api_mocks',
     export: ({ hub, project }) =>
@@ -276,9 +313,17 @@ export const EXPORT_SECTIONS: ExportSection[] = [
         scenarios: m.scenarios,
         activeScenario: m.activeScenario,
         enabled: m.enabled,
+        specId: m.specId,
+        specOperation: m.specOperation,
+        specHash: m.specHash,
       })),
     import: (ctx, rows) => {
-      for (const r of rows) ctx.hub.mocks.create(ctx.project.id, r as Parameters<Hub['mocks']['create']>[1]);
+      for (const r of rows) {
+        // Spec ids change on import; a link whose spec is not in the file is dropped.
+        const specId = ctx.ids.get('specs', s(r.specId));
+        const link = specId ? { specId } : { specId: null, specOperation: null, specHash: null };
+        ctx.hub.mocks.create(ctx.project.id, { ...r, ...link } as Parameters<Hub['mocks']['create']>[1]);
+      }
       return rows.length;
     },
   },
@@ -312,6 +357,8 @@ export const EXPORT_SECTIONS: ExportSection[] = [
         bodyTemplate: t.bodyTemplate,
         // Signing secrets only with ?secrets=1; without them the preset is kept and the secret must be re-entered.
         signing: includeSecrets ? t.signing : { ...t.signing, secret: undefined, password: undefined },
+        // Refers to the spec by name, so it needs no id mapping.
+        contract: t.contract,
       })),
     import: (ctx, rows) => {
       for (const r of rows) {
@@ -407,6 +454,13 @@ export function importProject(hub: Hub, input: unknown, opts: ImportOptions = {}
   if (file.format !== EXPORT_FORMAT && file.format !== `${LEGACY_NAME}-project`) throw new HttpError(400, `Not a stubyard project export (expected "format": "${EXPORT_FORMAT}")`);
   if (typeof file.version !== 'number' || file.version > EXPORT_VERSION) throw new HttpError(400, `Unsupported export version ${file.version}; this stubyard reads up to ${EXPORT_VERSION}`);
   const meta = (file.project ?? {}) as Partial<ProjectExport['project']>;
+  if (meta.settings && typeof meta.settings === 'object' && 'modules' in meta.settings) {
+    // A file from a newer release may name modules / gateways this one does not know: drop them, do not fail the import.
+    const modules = normalizeModules(meta.settings.modules, { lenient: true });
+    meta.settings = { ...meta.settings };
+    if (modules) meta.settings.modules = modules;
+    else delete meta.settings.modules;
+  }
   const mode: 'create' | 'replace' = opts.mode === 'replace' ? 'replace' : 'create';
   const slug = (opts.slug ?? meta.slug ?? '').trim().toLowerCase();
   if (!slug) throw new HttpError(400, 'No project slug: pass "slug" or use a file that has project.slug');

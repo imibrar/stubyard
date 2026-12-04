@@ -24,7 +24,9 @@ Contents:
 14. [@stubyard/client](#14-stubyardclient)
 15. [Storyboards and the Chrome extension](#15-storyboards-and-the-chrome-extension)
 16. [Features board](#16-features-board)
-17. [FAQ and troubleshooting](#17-faq-and-troubleshooting)
+17. [E-invoicing (fake ZATCA Fatoora)](#17-e-invoicing-fake-zatca-fatoora)
+18. [Nafath (fake Saudi national SSO)](#18-nafath-fake-saudi-national-sso)
+19. [FAQ and troubleshooting](#19-faq-and-troubleshooting)
 
 ---
 
@@ -85,7 +87,7 @@ people, no real money moves, and everything is recorded.
     activity, latest walkthroughs, setup), Users (latest codes of all pinned users, role filter, the users table, Add
     and Generate users), Unassigned, Push, Authenticator.
     The bar also has a "Switch user" drop-down (with a filter) and up to six pinned users.
-  - **Simulate:** Providers, Payments, Storage, API mocks, LLM mocks, Webhooks.
+  - **Simulate:** Providers, Payments, E-invoicing, Storage, API mocks, LLM mocks, Webhooks.
   - **Automate:** Auto-replies, Scheduled, Storyboards, Test runs.
   - **Tools:** MCP tester, AI chat.
   - **Project:** Features, Traffic log, Connect your app, Settings.
@@ -736,7 +738,42 @@ checks, and send signed webhooks to your app.
    (`POST …/webhook-templates/<id>/security-check`) to see whether your app accepts bad signatures, stale timestamps or
    replays.
 
-Full reference: AGENT_GUIDE §J (API mocks), §G (webhooks), §U (security check).
+**Try it: OpenAPI contracts**
+
+If the API your app calls has an OpenAPI 3.0 or 3.1 spec, import it instead of writing the mocks by hand. stubyard
+makes one mock per operation, with a scenario per response code and example bodies. It also checks every request to
+those mocks against the spec. A wrong body, a missing parameter or an endpoint the spec does not have becomes a
+**contract issue** on the request's log entry.
+
+1. Open **API mocks → API specs** and click **Import OpenAPI**. Paste the spec, pick a file, or give a URL. Set a
+   name and a prefix (`/crm` serves the mocks at `http://localhost:4000/mock/hyper/api/crm`). Run **Dry run** to see
+   the mocks it would create; **Import** is enabled after it.
+2. Each spec row shows the base URL (with a copy button), the operation and mock counts, and a mode select:
+   - **Report** (default): issues are recorded and the mocks answer as usual.
+   - **Strict**: a request that breaks the spec gets a `400` with the issues instead of the mock's answer. One request
+     can opt out with the header `X-Hub-Contract: report`.
+   - **Off**: no checks.
+
+   The issues column counts the last 24 hours and links to the traffic log filtered to contract issues.
+3. Click a spec for its detail: the operations with the mock made from each, the settings (prefix, role, mode,
+   undeclared parameters and body fields, the credentials check), Download, **Re-import** (mocks you edited by hand
+   are kept unless you choose to overwrite them) and Delete (keep or delete its mocks). Mocks made from a spec show a
+   spec chip and, once you change them, an "edited since import" badge.
+4. **Check a request** on the same tab validates a sample request or response against one operation without
+   sending anything. **Recent contract issues** lists the latest problems with links to their log entries.
+5. In the **Traffic** log, the **Contract** filter shows checked entries, entries with issues, or errors only. Rows
+   with issues have a contract badge, and the drawer's Contract section lists each issue with where it was found.
+
+Your app's own API can be checked too. Import its spec with the role **Your app's API**. stubyard then checks your
+app's answers to webhook templates, payment webhooks and callbacks against it. On the Webhooks page, a template's
+**Contract** picker names the spec and operation to use; "Automatic" matches an app spec by the target URL. The fake
+Stripe, PayPal, Moyasar and Twilio instances can check the app's requests against the real provider's rules
+(`config.contract: "report"` or `"strict"`; strict answers the provider's own error).
+
+To fail a test on contract issues, read them per test run (`get_contract_issues {run}` over MCP,
+`expectNoContractIssues` in `@stubyard/client/contracts`), or rely on the run verdict's `contractErrors` check.
+
+Full reference: AGENT_GUIDE §J (API mocks), §AH (OpenAPI contracts), §G (webhooks), §U (security check).
 
 ---
 
@@ -895,6 +932,42 @@ expiry tests, and actions that happen later.
    The HTML report is one self-contained page (messages, content checks, traffic problems, rules, storage); save it
    as a CI artifact. `stop?purge=1` also frees the run's data.
 
+**Run expectations and verdicts**
+
+A run can say what the test should cause ("one email with a code to the customer", "a paid payment"), and stubyard
+checks it against what the run actually produced. Seven default checks also look for anything unexpected: failed calls
+from the app, callbacks the app rejected, content-check errors, duplicate messages, messages that reached no test user,
+failed messages no rule caused, and work still queued. The answer is one verdict: **pass**, **fail** or **pending**
+(still waiting for queued deliveries).
+
+Declare expectations when you start the run (`"expectations": [...]` in `POST …/runs`), then read the verdict:
+
+```bash
+curl -s "http://localhost:4000/api/projects/hyper/runs/w1/verdict?settle=10" | jq '{verdict, summary}'
+```
+
+In the dashboard (**Automate → Test runs**):
+
+- The run list has a **Verdict** column: **live** for an active run, else the verdict frozen when the run stopped
+  (pass or fail). Older runs stopped before verdicts existed show a dash.
+- A run's page has a **Verdict** panel: the overall badge and summary, counts of pass / fail / warn / pending, and one
+  row per check with what was expected, what was counted, a message and evidence chips. A message chip opens the test
+  user's inbox (or Unassigned), a traffic chip opens the request in the log drawer, a payment chip opens the payment, a
+  queued-work chip opens Scheduled. A stopped run says "frozen at stop".
+- **Check now** (active runs) evaluates the verdict again.
+- **Download JUnit** saves the verdict as `stubyard-run-<key>.junit.xml` for a CI test report.
+- **Expectations** (under the panel) opens the run's expectations as JSON. While the run is active you can edit them
+  and **Save expectations**; mistakes are listed by path (for example `items.0.count`) and nothing is saved. A
+  stopped run's expectations are read-only.
+
+The HTML report (**Open HTML report**) has a Verdict section with the same rows and evidence. An agent walkthrough
+finished with a run (`finish_walkthrough` with `run`) shows that run's verdict under **Test run** in the walkthrough
+drawer and in its summary.
+
+In tests, `@stubyard/client/runs` has `verdict()`, `assertPass()` (throws when the verdict is not pass), `junit()`
+and `setExpectations()` on a run handle, and `stop({ settleSeconds })`. CI recipes: [CI.md](CI.md) §5.
+Full reference: AGENT_GUIDE §N.7.
+
 **Try it: clock offsets.** Shift stubyard's clock for one feature (`totp`, `auth`, `verify`, `webhooks`, `mocks`);
 your app's clock is untouched:
 
@@ -982,6 +1055,7 @@ with `npm run build -w @stubyard/client` in this repository and depend on the `p
 | `@stubyard/client/auth` | `loginAs` (skip the account picker in Playwright), `getTokens` |
 | `@stubyard/client/storage` | `s3Config`, `waitForUpload`, `getFile`, `presign`, `setStorageScenario`, `emptyBucket` |
 | `@stubyard/client/push` | `registerDevice`, `waitForPush`, `openPush`, `setPushFault`, `fcmServiceAccount`, `apnsConfig` |
+| `@stubyard/client/contracts` | `importOpenApi`, `contractIssues`, `expectNoContractIssues` (throws listing the violations with their log ids), `checkContract` |
 
 **Try it**
 
@@ -1002,7 +1076,8 @@ await loginAs(page.context(), { baseUrl: 'https://localhost:4443', project: 'hyp
 
 `apiUrl` defaults to `http://localhost:4000`.
 
-Full reference: AGENT_GUIDE §X (run helpers), §O (auth helper), §S (storage helper), §AD.5 (push helper).
+Full reference: AGENT_GUIDE §X (run helpers), §O (auth helper), §S (storage helper), §AD.5 (push helper), §AH.10
+(contracts helper).
 
 ---
 
@@ -1250,7 +1325,128 @@ Full reference: AGENT_GUIDE §AG.
 
 ---
 
-## 17. FAQ and troubleshooting
+## 17. E-invoicing (fake ZATCA Fatoora)
+
+**What it is for:** test Saudi e-invoicing without the ZATCA sandbox. Your app onboards its EGS unit (OTP, CSR,
+compliance CSID, compliance checks, production CSID), then reports simplified invoices and clears standard ones. stubyard
+answers like the Fatoora gateway, with ZATCA's codes in `validationResults`, and also tells you what would go wrong
+later: a PIH that does not match the previous invoice, an ICV gap, a hash computed the wrong way.
+
+**Try it**
+
+1. **Providers → E-invoicing (ZATCA) → Add.** Pick the environment (developer portal, simulation or core). The card
+   shows the base URL to copy into your app in place of `https://gw-fatoora.zatca.gov.sa/e-invoicing/<env>`.
+2. Send a first invoice without onboarding: **E-invoicing → Checks → Sample invoice** builds a signed invoice from a
+   demo EGS that stubyard has already onboarded, with the request body and the demo credentials to send it. From a shell:
+
+   ```bash
+   S=$(curl -s -X POST http://localhost:4000/api/projects/hyper/einvoice/sample -H 'content-type: application/json' -d '{}')
+   curl -s "$(jq -r .endpoint <<<"$S")" -u "$(jq -r .auth.binarySecurityToken <<<"$S"):$(jq -r .auth.secret <<<"$S")" \
+     -H 'Accept-Version: V2' -H 'content-type: application/json' -d "$(jq '{invoiceHash, uuid, invoice}' <<<"$S")"
+   ```
+
+3. Run your app's own onboarding against the base URL. Any 6-digit OTP works, unless you set a fixed one in the
+   instance settings; **Generate OTP** gives one valid for an hour. **E-invoicing → Onboarding** shows the steps, the
+   CSIDs and how many compliance checks have passed (six for a CSR that declares standard and simplified invoices).
+4. Report and clear invoices, then open **E-invoicing → Invoices**.
+
+**The dashboard**
+
+- **Providers → E-invoicing (ZATCA):** one card per instance with the URLs, **Generate OTP**, the fake CA download
+  (it signs the CSID certificates and the cleared-invoice QR), the Connect snippets (`.env`, curl, Node, Python, PHP,
+  C#, SDK notes) and the settings: environment, fixed OTP, strict auth, strict CSR, require compliance checks,
+  clearance on or off, basic or full checks, and the ICV / PIH chain check (lint, error or off).
+- **E-invoicing → Invoices:** every invoice your app sent, with a status filter (accepted, accepted with warnings,
+  rejected, duplicate, fault). The drawer has the validation results, the integration checks, the hash and chain
+  position (with the PIH that was expected), the decoded QR tags, the XML as sent and the stamped cleared copy, the
+  response and a link to the full request in the traffic log.
+- **Onboarding:** the steps, an OTP button and the CSIDs (compliance, production and the demo one) with their
+  compliance progress, **Expire** and **Revoke**.
+- **Chains:** one row per seller VAT number and EGS unit, with the last ICV and hash, the next expected values and
+  **Reset chain**.
+- **Faults:** make the next requests fail on purpose (a warning, a rejection with a chosen code, a duplicate, 401,
+  429, 5xx, a timeout), for one endpoint or invoice, once or every time. For a single request, send the header
+  `X-Hub-Scenario: reject:BR-KSA-37` instead.
+- **Checks:** the integration lint of everything sent, **Validate XML** (paste an invoice and see what ZATCA would
+  answer, nothing is stored), **Sample invoice** (valid, or broken on purpose: wrong total, wrong PIH, ICV gap,
+  tampered after signing, and others) and the rule catalog.
+- **Connect:** the base URLs and snippets, as on the Providers card.
+
+**Good to know**
+
+- The fake checks are strict where ZATCA is strict (hash, signature, certificate, QR, VAT arithmetic). The severities
+  and the English messages are stubyard's own, because ZATCA does not publish them.
+- The cleared invoice is your XML with a new QR signed by the fake CA; it does not get a second ZATCA signature.
+- Chain problems (PIH, ICV) are warnings by default, because the real gateway accepts the invoice. Set **ICV / PIH chain**
+  to **error** to reject a wrong PIH or a repeated ICV (a gap or a reset stays a warning).
+
+Full reference: AGENT_GUIDE §AI.
+
+---
+
+## 18. Nafath (fake Saudi national SSO)
+
+**What it is for:** test "Log in with Nafath" without an Elm account or a phone. Your app sends a test user's national
+ID to stubyard, stubyard answers with a transaction and a 2-digit number like Nafath does, and you play the person in
+the Nafath app: pick the right number, a wrong one, or Reject. Your app then sees the result by polling `/status` or
+in a signed callback that it can verify against the instance's JWK set.
+
+**Try it**
+
+1. **Providers → Nafath → Add.** The instance gets its own APP-ID, APP-KEY and signing key. Its **Connect** tab shows
+   the base URL to use in place of `https://nafath.api.elm.sa`, the credentials, a `.env` block and snippets for
+   Node, Laravel (laravel-nafath), PHP (nafath-php) and curl. Set the **callback URL** in **Settings** if your app
+   takes callbacks.
+2. Your test users now have a national ID (citizens start with 1, residents with 2). It is shown on the user's
+   workspace and in the user form, where you can also type one or generate a new one.
+3. Start a login in your app with that ID, or from a shell:
+
+   ```bash
+   curl -s -X POST 'http://localhost:4000/nafath/hyper/nafath/api/v1/mfa/request?local=en' \
+     -H "APP-ID: $APP_ID" -H "APP-KEY: $APP_KEY" -H 'content-type: application/json' \
+     -d '{"nationalId":"<the user national ID>","service":"Login"}'       # → {"transId":"…","random":"42"}
+   ```
+
+4. Open the user's workspace: the **Nafath** card shows the three numbers and a countdown. Pick the one your app shows
+   (42 here). The app's next `/status` call answers `COMPLETED`, and the callback (if set) arrives with a signed token
+   holding the person's names, nationality, date of birth and ID.
+5. Try the other outcomes: a wrong number or **Reject** (REJECTED), or wait out the 200 seconds (EXPIRED).
+
+**The dashboard**
+
+- **Providers → Nafath:** one card per instance with four tabs. **Connect** has the URLs, the APP-ID and APP-KEY,
+  the signing keys with **Rotate key** and **Rotate and drop old**, and host mode. **Settings** has the callback URL,
+  the lifetime, the auto-decision and its delay, the allowed services, the callback format, strict mode, and the
+  options that mimic real Nafath quirks (status lag, wrong-number cooldown, callback on expiry). **Requests** lists
+  every request, also those for national IDs no test user has, with Approve, the three numbers, Reject and Resend
+  callback. **Faults** makes the next requests fail on purpose.
+- **User workspace:** the Nafath card (the three numbers and Reject while a request waits) and a **Nafath** tab with
+  the user's history: status, the number and a wrong pick, who decided, callback attempts and the decoded token.
+- **User form:** **National ID / Iqama** (with Generate citizen and Generate resident) and a **Nafath identity**
+  section for the Arabic and English names, nationality, date of birth, ID expiry, gender and minor. Empty fields
+  are derived from the user's name.
+- **Chrome extension:** during a walkthrough, a waiting Nafath request of one of its actors shows above the step card
+  with the same three numbers, so the tester never leaves the page.
+
+**Good to know**
+
+- Lax mode (the default) accepts any APP-ID / APP-KEY and unknown national IDs, and records the problem as a warning
+  in the traffic log. Strict mode answers with Nafath's errors (403, `400-034-053`).
+- Only one request per national ID can wait at a time: a second one gets `400-034-050`, as in real Nafath.
+- Faults: a rejection or approval after a delay, a wrong number, expiry, 503, 429, 403, a timeout, a bad signature, a
+  token signed with an unknown key, no callback or a duplicate one. Each can apply to one user, one national ID or
+  the next few requests only.
+- The `auth` clock offset moves Nafath's expiry, so you can test an expired request without waiting.
+- Elm does not publish the API. stubyard follows two open-source clients; where they disagree or say nothing (the
+  callback body, the `/info` answer, the token algorithm and its extra claims) the reference says which choice is an
+  assumption.
+- An agent can do all of this over MCP: `create_nafath_instance`, then `approve_nafath` after the app starts a login.
+
+Full reference: AGENT_GUIDE §AJ.
+
+---
+
+## 19. FAQ and troubleshooting
 
 **My app says "certificate not trusted" (or "self-signed certificate in chain").**
 Download the CA (`curl -o stubyard-ca.crt http://localhost:4000/api/ca.crt`) and trust it for that process:

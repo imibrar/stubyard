@@ -6,9 +6,11 @@
  * Routes are unchanged from 0.14: every path below is relative to /p/:slug ('' = the project home).
  * Old tab ids keep working: each TabDef can list aliases that resolve to it (see resolveTab).
  */
-import type { Overview } from './api';
+import { useMemo } from 'react';
+import type { Overview, Project } from './api';
 import { isTeamsAdmin, useAuth } from './auth';
 import type { IconName } from './components/people';
+import { anyMessagingOn, isModuleOn, navItemOn, providerCategoryOn, useModules, type ModuleId } from './modules';
 
 export interface TabDef {
   /** Canonical id, as written in ?tab= (or the path segment when `path` is set). */
@@ -66,6 +68,29 @@ export interface GlobalNavItem {
 const unreadOfUsers = (ov: Overview) => ov.users.reduce((n, u) => n + (u.inbox ? u.inbox.email.unread + u.inbox.sms.unread + u.inbox.whatsapp.unread : 0), 0);
 const unassignedUnread = (ov: Overview) => ov.unassigned.email.unread + ov.unassigned.sms.unread + ov.unassigned.whatsapp.unread;
 
+/** Per-category instance counts limited to the categories a project's modules show (null while not reported). */
+export const visibleCategoryCounts = (settings: Project['settings'], counts: Record<string, number> | undefined): Record<string, number> | null =>
+  counts ? Object.fromEntries(Object.entries(counts).filter(([k]) => providerCategoryOn(k, (id) => isModuleOn(settings, id)))) : null;
+
+/** Instances per Providers-page category, only the categories this project's modules show (null while not reported). */
+export const visibleProviderCounts = (ov: Overview): Record<string, number> | null => visibleCategoryCounts(ov.project.settings, ov.providerCounts);
+
+/** The provider instances the user set up: the visible categories without 'llm' (the fake OpenAI + Anthropic are always there). */
+export const configuredProviderCounts = (settings: Project['settings'], counts: Record<string, number> | undefined): Record<string, number> | null => {
+  const c = visibleCategoryCounts(settings, counts);
+  return c ? Object.fromEntries(Object.entries(c).filter(([k]) => k !== 'llm')) : null;
+};
+
+/** Sum of configuredProviderCounts; null while not reported. */
+export const configuredProviderTotal = (settings: Project['settings'], counts: Record<string, number> | undefined): number | null => {
+  const c = configuredProviderCounts(settings, counts);
+  return c ? Object.values(c).reduce((a, b) => a + b, 0) : null;
+};
+
+/** stats.providers (email, SMS and WhatsApp instances) limited to the channels this project's modules show. */
+export const visibleChannelProviders = (ov: Overview): number =>
+  ov.project.settings.modules ? ov.providers.filter((p) => providerCategoryOn(p.channel, (id) => isModuleOn(ov.project.settings, id))).length : ov.stats.providers;
+
 // ---------------- tab registries (ids are the ones the pages already use) ----------------
 
 export const PROVIDER_TABS: TabDef[] = [
@@ -76,6 +101,8 @@ export const PROVIDER_TABS: TabDef[] = [
   { id: 'payments', label: 'Payment gateways', path: 'providers/payments', keywords: 'stripe paypal paytabs hyperpay moyasar tap tabby tamara checkout aps myfatoorah geidea jazzcash easypaisa' },
   { id: 'llm', label: 'LLM APIs', path: 'providers/llm', keywords: 'openai anthropic gemini ai' },
   { id: 'push', label: 'Push (FCM / APNs)', path: 'providers/push', keywords: 'fcm apns firebase' },
+  { id: 'einvoice', label: 'E-invoicing (ZATCA)', path: 'providers/einvoice', keywords: 'zatca fatoora e-invoice einvoice saudi vat csid otp' },
+  { id: 'nafath', label: 'Nafath (Saudi SSO)', path: 'providers/nafath', keywords: 'nafath elm saudi national id iqama sso mfa login jwk callback' },
 ];
 
 export const PAYMENT_TABS: TabDef[] = [
@@ -115,6 +142,15 @@ export const PUSH_TABS: TabDef[] = [
   { id: 'connect', label: 'Connect', keywords: 'setup sdk' },
 ];
 
+export const EINVOICE_TABS: TabDef[] = [
+  { id: 'invoices', label: 'Invoices', keywords: 'reporting clearance validation results' },
+  { id: 'onboarding', label: 'Onboarding', keywords: 'csid compliance production certificates' },
+  { id: 'chains', label: 'Chains', keywords: 'icv pih egs reset' },
+  { id: 'faults', label: 'Faults', keywords: 'errors reject duplicate timeout' },
+  { id: 'checks', label: 'Checks', keywords: 'lint validate sample xml' },
+  { id: 'connect', label: 'Connect', keywords: 'setup sdk base url otp' },
+];
+
 export const LLM_TABS: TabDef[] = [
   { id: 'script', label: 'Script', keywords: 'responses' },
   { id: 'calls', label: 'Calls', keywords: 'requests log' },
@@ -126,6 +162,12 @@ export const AUTO_REPLY_TABS: TabDef[] = [
   { id: 'rules', label: 'Rules', keywords: 'reply echo stop' },
   { id: 'activity', label: 'Activity', keywords: 'pending sent' },
   { id: 'personas', label: 'Personas', keywords: 'ai persona conversation' },
+];
+
+/** API mocks: the mocks themselves and the OpenAPI specs they can be generated from (?tab=specs). */
+export const MOCK_TABS: TabDef[] = [
+  { id: 'mocks', label: 'Mocks', keywords: 'stubs scenarios' },
+  { id: 'specs', label: 'API specs', keywords: 'openapi swagger contract spec import check' },
 ];
 
 export const WEBHOOK_TABS: TabDef[] = [
@@ -152,6 +194,7 @@ export const MCP_TABS: TabDef[] = [
 /** /p/:slug/settings?tab= */
 export const SETTINGS_TABS: TabDef[] = [
   { id: 'general', label: 'General', keywords: 'name description otp regex roles password phone prefix email domain app origins' },
+  { id: 'modules', label: 'Modules', keywords: 'modules features sections hide show payments gateways email sms 2fa' },
   { id: 'data', label: 'Data', keywords: 'retention auto reset export import' },
   { id: 'checks', label: 'Checks & time', keywords: 'content checks clock offsets time travel reset rules' },
   { id: 'audit', label: 'Audit log', keywords: 'audit log history changes who members exports' },
@@ -221,15 +264,16 @@ export const NAV_GROUPS: NavGroup[] = [
         keywords: 'providers instances email sms whatsapp login',
         tabs: PROVIDER_TABS,
         count: (ov) => {
-          const c = ov.providerCounts;
+          const c = configuredProviderCounts(ov.project.settings, ov.providerCounts);
           const n = c ? Object.values(c).reduce((a, b) => a + b, 0) : ov.providers.length;
           const title = c ? Object.entries(c).filter(([, v]) => v > 0).map(([k, v]) => `${k} ${v}`).join(' · ') : undefined;
           return { n, kind: 'hint', title };
         },
       },
       { id: 'payments', label: 'Payments', path: 'payments', icon: 'card', keywords: 'payments stripe paypal checkout refunds webhooks', tabs: PAYMENT_TABS },
+      { id: 'einvoice', label: 'E-invoicing', path: 'einvoice', icon: 'flag', keywords: 'zatca fatoora e-invoice einvoice saudi vat invoices csid', tabs: EINVOICE_TABS },
       { id: 'storage', label: 'Storage', path: 'storage', icon: 'database', keywords: 's3 files buckets storage' },
-      { id: 'mocks', label: 'API mocks', path: 'mocks', icon: 'braces', keywords: 'api mocks http stubs' },
+      { id: 'mocks', label: 'API mocks', path: 'mocks', icon: 'braces', keywords: 'api mocks http stubs openapi', tabs: MOCK_TABS },
       { id: 'llm', label: 'LLM mocks', path: 'llm', icon: 'sparkle', keywords: 'llm openai anthropic script', tabs: LLM_TABS },
       { id: 'webhooks', label: 'Webhooks', path: 'webhooks', icon: 'webhook', keywords: 'webhooks receive send signed', tabs: WEBHOOK_TABS },
     ],
@@ -287,12 +331,53 @@ export const GLOBAL_NAV: GlobalNavItem[] = [
 
 // ---------------- visibility per sign-in mode ----------------
 
-/** The project nav groups for the current sign-in mode (Members only in Teams mode). */
+/**
+ * The project nav groups for the current sign-in mode (Members only in Teams mode) and the project's modules: items
+ * of hidden modules go, Providers keeps only the visible categories, and groups left empty disappear.
+ */
 export function useNavGroups(): NavGroup[] {
   const teams = useAuth().mode === 'teams';
-  return teams ? NAV_GROUPS : NAV_GROUPS_OPEN;
+  const { all, isOn } = useModules();
+  return useMemo(() => {
+    const base = teams ? NAV_GROUPS : NAV_GROUPS_OPEN;
+    if (all) return base;
+    const groups = filterNavGroups(base, isOn);
+    // Without a messaging module the first group only holds Overview and Users: not an inbox.
+    return anyMessagingOn(isOn) ? groups : groups.map((g) => (g.id === 'inbox' ? { ...g, label: 'Home' } : g));
+  }, [teams, all, isOn]);
+}
+
+/** Up to this many project nav items show as one flat row (no group level); more keep the two-level nav. */
+export const FLAT_NAV_MAX = 10;
+
+export interface NavLayout {
+  /** True when every visible item fits in one row: no group tabs, one row of items. */
+  flat: boolean;
+  groups: NavGroup[];
+  /** Every visible item, in nav order. */
+  items: NavItem[];
+}
+
+/** The project nav after module and sign-in filtering, and whether it renders flat (see FLAT_NAV_MAX). */
+export function useNavLayout(): NavLayout {
+  const groups = useNavGroups();
+  return useMemo(() => {
+    const items = groups.flatMap((g) => g.items);
+    return { flat: items.length <= FLAT_NAV_MAX, groups, items };
+  }, [groups]);
 }
 const NAV_GROUPS_OPEN: NavGroup[] = NAV_GROUPS.map((g) => ({ ...g, items: g.items.filter((i) => !i.teamsOnly) }));
+
+function filterNavGroups(groups: NavGroup[], isOn: (id: ModuleId) => boolean): NavGroup[] {
+  return groups
+    .map((g) => ({
+      ...g,
+      items: g.items
+        .filter((i) => navItemOn(i.id, isOn))
+        .map((i) => (i.id === 'providers' ? { ...i, tabs: i.tabs?.filter((t) => providerCategoryOn(t.id, isOn)) } : i)),
+    }))
+    .filter((g) => g.items.length > 0);
+}
 
 /** The workspace entries for the current user (Team only for instance admins in Teams mode). */
 export function useGlobalNav(): GlobalNavItem[] {

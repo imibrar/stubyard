@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState, type FormEvent } from 'react';
+import { Fragment, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { Link } from 'react-router-dom';
 import { api, qs } from '../api';
 import { Icon } from '../components/people';
@@ -12,7 +12,9 @@ import { STATUSES, STATUS_KIND, STATUS_LABEL, featuresApi, featuresBase, type Fe
 import { sbPaths, type WalkthroughBrief } from '../storyboardsApi';
 import { DEFAULT_UPLOAD_BUCKET, storageBase, storageLink, storageSummaryPath, uploadFile, type StorageSummary } from '../storageApi';
 import '../styles/storage.css';
-import { HomeStats, PinnedCard, RecentActivity, SetupStatus } from './ProjectHome';
+import { HomeStats, PinnedCard, RecentActivity, SetupStatus, useSetupSteps, useUsersRelevant, visibleProviderTotal } from './ProjectHome';
+import { MESSAGING_MODULES, MODULE_IDS, anyMessagingOn, navItemOn, useModules, type ModuleId } from '../modules';
+import { AuthenticatorCard, LlmCard, PaymentsCard } from '../components/home/ModuleCards';
 import { PriorityBadge, Progress } from './FeaturesPage';
 
 /**
@@ -28,7 +30,29 @@ export default function ProjectOverview() {
   const usersGate = useGate(slug)('walkthroughs.run');
   // Older links and bookmarks open the user dialogs on the overview (?new=user / ?new=generate).
   useNewAction(usersGate.disabled ? {} : { user: () => setEditing('new'), generate: () => setGenerating(true) });
-  const setupDone = stats.users > 0 && stats.providers > 0 && stats.logs > 0 && stats.messages > 0;
+  const { all, isOn, on } = useModules();
+  const usersOn = useUsersRelevant();
+  const messaging = anyMessagingOn(isOn);
+  // Steps of hidden modules do not count (useSetupSteps leaves them out).
+  const setupDone = useSetupSteps().every((s) => s.done);
+  // Layout by how many modules are on: 1–3 focused (one column, the main module first), 4–8 two even columns, 9+ (and
+  // no module list = everything) the dashboard.
+  const size = all ? MODULE_IDS.length : on.size;
+  const layout: HomeLayout = size >= 9 ? 'dashboard' : size >= 4 ? 'grid' : 'focused';
+
+  // Every card says which modules it belongs to ('core' = always); only cards of modules that are on render.
+  const cards = ([
+    { id: 'plan', modules: 'core', col: 0, el: <PlanCard /> },
+    { id: 'codes', modules: MESSAGING_MODULES, col: 0, el: users.length > 0 && <CodesStrip /> },
+    { id: 'files', modules: ['storage'], col: 1, side: true, el: <FilesCard /> },
+    { id: 'activity', modules: MESSAGING_MODULES, col: 1, side: true, el: <RecentActivity /> },
+    { id: 'runs', modules: ['storyboards'], col: 0, el: <RecentRuns /> },
+    // Small cards for modules without a card of their own; the dashboard keeps its current set.
+    { id: 'payments', modules: ['payments'], col: 1, el: layout !== 'dashboard' && <PaymentsCard /> },
+    { id: 'twofa', modules: ['twofa'], col: 0, el: layout !== 'dashboard' && <AuthenticatorCard /> },
+    { id: 'llm', modules: ['llm'], col: 0, el: layout !== 'dashboard' && <LlmCard /> },
+    { id: 'setup', modules: 'core', col: 1, side: true, el: !setupDone && <SetupStatus /> },
+  ] satisfies HomeCard[] as HomeCard[]).filter((c) => !!c.el && (c.modules === 'core' || c.modules.some(isOn)));
 
   return (
     <>
@@ -38,7 +62,18 @@ export default function ProjectOverview() {
           <p className="row small">
             <code>{project.slug}</code>
             <span>
-              <Link to={`/p/${slug}/users`}>{stats.users} users</Link> · <Link to={`/p/${slug}/providers`}>{stats.providers} providers</Link> · {stats.messages} messages · <Link to={`/p/${slug}/traffic`}>{stats.logs} requests</Link>
+              {usersOn && (
+                <>
+                  <Link to={`/p/${slug}/users`}>{stats.users} users</Link> ·{' '}
+                </>
+              )}
+              {navItemOn('providers', isOn) && (
+                <>
+                  <Link to={`/p/${slug}/providers`}>{visibleProviderTotal(overview)} providers</Link> ·{' '}
+                </>
+              )}
+              {messaging && <>{stats.messages} messages · </>}
+              <Link to={`/p/${slug}/traffic`}>{stats.logs} requests</Link>
             </span>
             {project.description && <span>· {project.description}</span>}
             <Link to={`/p/${slug}/settings?tab=checks`} title="Content checks: see Settings">
@@ -55,7 +90,7 @@ export default function ProjectOverview() {
 
       <HomeStats className="ov-stats" />
 
-      {users.length === 0 && (
+      {users.length === 0 && usersOn && (
         <div className="card ov-callout">
           <span className="ov-callout-icon" aria-hidden>
             <Icon name="users" size={18} />
@@ -75,21 +110,64 @@ export default function ProjectOverview() {
         </div>
       )}
 
-      <div className="ov-grid">
-        <div className="ov-main">
-          <PlanCard />
-          {users.length > 0 && <CodesStrip />}
-          <RecentRuns />
-        </div>
-        <aside className="ov-side" aria-label="Activity and setup">
-          <FilesCard />
-          <RecentActivity />
-          {!setupDone && <SetupStatus />}
-        </aside>
-      </div>
+      <HomeCards cards={cards} layout={layout} primary={MODULE_IDS.find((id) => isOn(id) && cards.some((c) => c.modules !== 'core' && c.modules.includes(id)))} />
       {editing && <UserModal user={null} onClose={() => setEditing(null)} />}
       {generating && <GenerateModal onClose={() => setGenerating(false)} />}
     </>
+  );
+}
+
+type HomeLayout = 'focused' | 'grid' | 'dashboard';
+
+interface HomeCard {
+  id: string;
+  /** The modules the card belongs to (shown when any is on), or 'core' (always). */
+  modules: ModuleId[] | 'core';
+  /**
+   * Column in the grid layout, fixed per card (picked so the full set ends at about the same height): a card never moves
+   * to the other column when another card comes or goes, so it is not remounted (no refetch, FilesCard keeps its state).
+   */
+  col: 0 | 1;
+  /** In the dashboard: the right-hand column. */
+  side?: boolean;
+  el: ReactNode;
+}
+
+/**
+ * The home's cards. Focused: one column, the primary module's cards first. Grid: two columns (each card in its fixed
+ * column); below the lg breakpoint CSS flattens the columns into one, in list order, with the same tree.
+ * Dashboard: the main column and the activity / setup side column.
+ */
+function HomeCards({ cards, layout, primary }: { cards: HomeCard[]; layout: HomeLayout; primary?: ModuleId }) {
+  const render = (list: HomeCard[]) => list.map((c) => <Fragment key={c.id}>{c.el}</Fragment>);
+  if (layout === 'dashboard') {
+    return (
+      <div className="ov-grid">
+        <div className="ov-main">{render(cards.filter((c) => !c.side))}</div>
+        <aside className="ov-side" aria-label="Activity and setup">
+          {render(cards.filter((c) => c.side))}
+        </aside>
+      </div>
+    );
+  }
+  if (layout === 'focused') {
+    const first = (c: HomeCard) => (primary && c.modules !== 'core' && c.modules.includes(primary) ? 0 : 1);
+    return <div className="ov-focused">{render([...cards].sort((a, b) => first(a) - first(b)))}</div>;
+  }
+  // The slot's order puts the cards back in list order when the columns are flattened (narrow screens).
+  const col = (i: 0 | 1) =>
+    cards.map((c, order) =>
+      c.col === i ? (
+        <div key={c.id} className="ov-slot" style={{ order }}>
+          {c.el}
+        </div>
+      ) : null,
+    );
+  return (
+    <div className="ov-pair">
+      <div className="ov-col">{col(0)}</div>
+      <div className="ov-col">{col(1)}</div>
+    </div>
   );
 }
 

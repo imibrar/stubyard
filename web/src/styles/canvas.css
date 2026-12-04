@@ -508,7 +508,30 @@ a.stat-tile:hover, button.stat-tile:hover { border-color: var(--line-control); t
 
 /* ---------- project overview (/p/:slug) ---------- */
 .ov-stats { margin-bottom: var(--gap-section); }
-@media (width >= 768px) { .ov-stats { grid-template-columns: repeat(4, minmax(0, 1fr)); } }
+/* One column per tile from 768px (n-<count> on the row), so 2 or 3 tiles fill the row; below, the phone rule's 2 columns. */
+@media (width < 768px) { .ov-stats.n-1 { grid-template-columns: minmax(0, 1fr); } }
+@media (width >= 768px) {
+  .ov-stats.n-1 { grid-template-columns: minmax(0, 1fr); }
+  .ov-stats.n-2 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .ov-stats.n-3 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .ov-stats.n-4 { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+}
+/* Home layouts by module count: focused (one column of wide cards) and the two even columns of the grid layout. */
+.ov-focused, .ov-col { display: flex; flex-direction: column; gap: var(--gap-section); min-width: 0; }
+/* Grid layout: one column in list order below lg (the columns dissolve; slots carry their order), two from lg. */
+.ov-pair { display: flex; flex-direction: column; gap: var(--gap-section); min-width: 0; }
+.ov-pair > .ov-col { display: contents; }
+.ov-slot { display: flex; flex-direction: column; min-width: 0; }
+.ov-slot:empty { display: none; }
+@media (width >= 1024px) {
+  .ov-pair { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: start; }
+  .ov-pair > .ov-col { display: flex; }
+}
+.ov-mod-card .card-head h2 { gap: 8px; }
+.ov-mod-value { margin: 0; display: flex; align-items: baseline; gap: 8px; }
+.ov-mod-value strong { font-size: var(--text-2xl); font-weight: var(--fw-semibold); line-height: 1.15; font-variant-numeric: tabular-nums; }
+.ov-mod-empty { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.ov-mod-empty p { margin: 0; flex: 1 1 220px; }
 .ov-grid { display: grid; gap: var(--gap-section); grid-template-columns: minmax(0, 1fr); align-items: start; }
 .ov-main, .ov-side { display: flex; flex-direction: column; gap: var(--gap-section); min-width: 0; }
 @media (width >= 1100px) { .ov-grid { grid-template-columns: minmax(0, 1fr) clamp(320px, 32%, 460px); } }
@@ -526,6 +549,8 @@ a.stat-tile:hover, button.stat-tile:hover { border-color: var(--line-control); t
 @media (width >= 640px) { .ov-codes .codes-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 @media (width >= 1280px) { .ov-codes .codes-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); } .ov-codes .codes-grid > :nth-child(3) { display: flex; } }
 @media (width >= 1800px) { .ov-codes .codes-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); } .ov-codes .codes-grid > :nth-child(4) { display: flex; } }
+/* Focused layout (1–3 modules): the codes share the full width instead of leaving empty columns. */
+.ov-focused .ov-codes .codes-grid { grid-template-columns: repeat(auto-fit, minmax(min(260px, 100%), 1fr)); }
 
 .plan-body { padding: 12px var(--pad-card) var(--pad-card); display: flex; flex-direction: column; gap: 12px; min-width: 0; margin: 0; }
 .plan-progress { display: flex; flex-direction: column; gap: 6px; }

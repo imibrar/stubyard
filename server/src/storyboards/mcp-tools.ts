@@ -307,13 +307,14 @@ export const STORYBOARD_MCP_TOOLS: StoryboardTool[] = [
     name: 'upsert_test_user',
     description:
       'Create or update a test user by email (an existing account of the app, e.g. the admin). Give the password the account really has (omit it to use the project default). Status created | updated | unchanged. Users the flow signs up should be fresh actors instead.',
-    inputSchema: obj({ project: PROJECT, email: s('Login email (the upsert key)'), name: s('Full name "First Last"'), role: s('Role, e.g. "admin"'), phone: s('Phone (E.164), optional'), password: s('Password in the app, optional'), notes: s('Notes, optional') }, ['project', 'email', 'name', 'role']),
+    inputSchema: obj({ project: PROJECT, email: s('Login email (the upsert key)'), name: s('Full name "First Last"'), role: s('Role, e.g. "admin"'), phone: s('Phone (E.164), optional'), password: s('Password in the app, optional'), notes: s('Notes, optional'), national_id: s('National ID or Iqama number (10 digits, for Nafath), optional') }, ['project', 'email', 'name', 'role']),
     run: async (a, { api }) => {
       const email = String(a.email).trim();
       const ex = await getOrNull(api, `${base(a)}/users/${enc(email)}`);
       const want: Json = { name: a.name, role: a.role };
       for (const k of ['phone', 'password', 'notes']) if (a[k] !== undefined) want[k] = a[k];
-      const brief = (u: Json) => ({ id: u.id, email: u.email, name: u.name, role: u.role, phone: u.phone, notes: u.notes });
+      if (a.national_id !== undefined) want.nationalId = String(a.national_id).trim();
+      const brief = (u: Json) => ({ id: u.id, email: u.email, name: u.name, role: u.role, phone: u.phone, notes: u.notes, nationalId: u.nationalId ?? null });
       if (!ex) return { status: 'created', user: brief((await api('POST', `${base(a)}/users`, { email, ...want })) as Json) };
       const patch: Json = {};
       for (const [k, v] of Object.entries(want)) {
@@ -722,7 +723,8 @@ export const STORYBOARD_MCP_TOOLS: StoryboardTool[] = [
     name: 'finish_walkthrough',
     description:
       'Finish an agent walkthrough with your verdict: pass | fail | partial (default: fail when a step failed, partial when one was skipped or left open, else pass). allowIncomplete: open steps are marked skipped "not run" (else 409 lists them). ' +
-      'This sets the run\'s result only: signoff.verdictBy is "agent" and signedOffBy stays null until a person signs the run off in the dashboard. Human runs are finished from the extension, not here.',
+      'This sets the run\'s result only: signoff.verdictBy is "agent" and signedOffBy stays null until a person signs the run off in the dashboard. Human runs are finished from the extension, not here. ' +
+      'run: the test run (start_run key or id) your browser traffic went through: its verdict (check_run) is stored as runCheck, and the default verdict is fail when the run verdict fails. An explicit verdict always wins.',
     inputSchema: obj(
       {
         project: PROJECT,
@@ -730,6 +732,7 @@ export const STORYBOARD_MCP_TOOLS: StoryboardTool[] = [
         verdict: s('Your verdict', { enum: ['pass', 'fail', 'partial'] }),
         note: s('Summary of the run (at most 4000 characters)'),
         allowIncomplete: b('Mark open steps skipped ("not run") instead of failing with 409'),
+        run: s('Test run key or id (start_run) to check: its verdict is stored as runCheck'),
       },
       ['project', 'walkthrough'],
     ),
@@ -739,9 +742,11 @@ export const STORYBOARD_MCP_TOOLS: StoryboardTool[] = [
       if (verdict === undefined) {
         const c = ((await api('GET', root)) as Json).counts as Record<string, number>;
         verdict = c.failed ? 'fail' : c.skipped || c.pending || c.active ? 'partial' : 'pass';
+        if (verdict !== 'fail' && a.run !== undefined && ((await api('GET', `${base(a)}/runs/${enc(String(a.run))}/verdict`)) as Json).verdict === 'fail') verdict = 'fail';
       }
-      const w = (await api('POST', `${root}/finish`, { verdict, note: a.note, allowIncomplete: a.allowIncomplete === true })) as Json;
-      return { ...runBrief(w), signoff: w.signoff, finishedAt: w.finishedAt, result: `get_walkthrough_result {id: "${String(w.key)}"}` };
+      const run = a.run === undefined ? undefined : String(a.run);
+      const w = (await api('POST', `${root}/finish`, { verdict, note: a.note, allowIncomplete: a.allowIncomplete === true, run })) as Json;
+      return { ...runBrief(w), signoff: w.signoff, runCheck: w.runCheck ?? null, finishedAt: w.finishedAt, result: `get_walkthrough_result {id: "${String(w.key)}"}` };
     },
   },
 ];
